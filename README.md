@@ -17,7 +17,7 @@
 
 <p align="center">
   <a href="https://github.com/eskiu-packages/gpu/actions/workflows/ci.yml?query=branch%3Adevelop"><img src="https://github.com/eskiu-packages/gpu/actions/workflows/ci.yml/badge.svg?branch=develop" alt="CI"></a>
-  <img src="https://img.shields.io/badge/version-0.8.0-6448d4" alt="Version 0.8.0">
+  <img src="https://img.shields.io/badge/version-0.8.1-6448d4" alt="Version 0.8.1">
   <img src="https://img.shields.io/badge/wgpu--native-29-orange" alt="wgpu-native 29">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
 </p>
