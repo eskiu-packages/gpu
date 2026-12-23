@@ -3,6 +3,12 @@
 All notable changes to this package are documented in this file. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- `<gpu/ui>` on macOS and Windows: `GpuView` draws there (a `CAMetalLayer` view, a child window) with the same `use_gpu_surface` and `gpu_ui_surface`; the mouse's buttons come as touches (left id 0, right id 1) and `use_gpu_keys` gives the keyboard (`GpuKey`). The package's `ui.toml` links Metal on macOS.
+
 ## [0.8.0] - 2026-11-26
 
 ### Added

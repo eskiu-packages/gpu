@@ -4503,8 +4503,9 @@ Releases both programs and every value, gradient and optimizer tensor of the gra
 
 ## `<gpu/ui>`
 
-GpuView for eskiu-packages/ui apps on iOS (CAMetalLayer) and Android
-(SurfaceView / ANativeWindow). Import `<gpu/ui>` alongside `<ui>` and `<gpu>`:
+GpuView for eskiu-packages/ui apps on iOS (CAMetalLayer), Android (SurfaceView /
+ANativeWindow), macOS (an NSView with a CAMetalLayer) and Windows (a child window). Import
+`<gpu/ui>` alongside `<ui>` and `<gpu>`:
 
 ```eskiu
 use_gpu_surface(void(uint32 w, uint32 h) {
@@ -4515,15 +4516,17 @@ GpuView(Style{flex_grow: 1});
 
 Once GpuView has laid out (use_gpu_surface fires with its pixel size), call
 gpu_ui_surface(&gpu) to create and configure a GpuSurface for it. When the surface goes
-away (Android sends the app to the background), use_gpu_surface fires with (0, 0): release
-what was made for it, and make it again at the next size.
+away (Android sends the app to the background, the view leaves the window), use_gpu_surface
+fires with (0, 0): release what was made for it, and make it again at the next size.
 
-On the web and the desktop hosts GpuView is an empty box and use_gpu_surface never fires;
-gpu_ui_surface and the WebGPU modules exist on iOS and Android only, so code that renders
-sits under `#if defined(__ANDROID__) || defined(TARGET_OS_IPHONE)`.
+On the web and the Linux host GpuView is an empty box and use_gpu_surface never fires;
+gpu_ui_surface exists where GpuView draws, so code that renders sits under
+`#if defined(__ANDROID__) || defined(__APPLE__) || defined(_WIN32)`.
 
 Touches on GpuView come through use_gpu_touch (each GpuTouch) or use_gpu_touches (the
-fingers that are down, for a use_frame handler to read): see `<gpu/touch>`.
+fingers that are down, for a use_frame handler to read): see `<gpu/touch>`. On the desktop
+the mouse's left button is the finger with id 0 and the right one id 1, and the keyboard
+comes through use_gpu_keys.
 
 ### use_gpu_surface
 
@@ -4553,14 +4556,46 @@ The fingers on the mounted GpuView, kept while the scope is mounted: read it eac
 (use_frame) and call end_frame when done. When the surface goes away every finger is
 released as cancelled.
 
+### GpuKey
+
+```eskiu
+struct GpuKey {
+    bool down;
+    string name;
+}
+```
+
+A key on the mounted GpuView (the desktop hosts): down or up, and its name, valid during
+the call: a letter or digit in lower case ("w", "1"), or "space", "tab", "escape",
+"return", "backspace", "left", "right", "up", "down", "shift". A held key repeats no
+down. On macOS Escape also reaches the host (its back).
+
+### gpu_key_parse
+
+```eskiu
+bool gpu_key_parse(string payload, *GpuKey out)
+```
+
+Parses "key down NAME" / "key up NAME" from the "gpu" native channel.
+
+### use_gpu_keys
+
+```eskiu
+void use_gpu_keys(escaping fn(GpuKey)->void on_key)
+```
+
+Calls on_key with each key that goes down or up while a GpuView is mounted (macOS and
+Windows; the mobile hosts have no keyboard of their own). A text field being typed in keeps
+its keys.
+
 ### GpuView
 
 ```eskiu
 void GpuView(Style style)
 ```
 
-Mounts a native GPU surface view (CAMetalLayer on iOS, SurfaceView on
-Android) filling the box layout gives it.
+Mounts a native GPU surface view (CAMetalLayer on iOS and macOS, SurfaceView on Android, a
+child window on Windows) filling the box layout gives it.
 
 ### gpu_ui_surface
 
