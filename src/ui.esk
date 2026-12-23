@@ -1,5 +1,6 @@
-// ui.esk: GpuView for eskiu-packages/ui apps on iOS (CAMetalLayer) and Android
-// (SurfaceView / ANativeWindow). Import <gpu/ui> alongside <ui> and <gpu>:
+// ui.esk: GpuView for eskiu-packages/ui apps on iOS (CAMetalLayer), Android (SurfaceView /
+// ANativeWindow), macOS (an NSView with a CAMetalLayer) and Windows (a child window). Import
+// <gpu/ui> alongside <ui> and <gpu>:
 //
 //     use_gpu_surface(void(uint32 w, uint32 h) {
 //         ...
@@ -8,15 +9,17 @@
 //
 // Once GpuView has laid out (use_gpu_surface fires with its pixel size), call
 // gpu_ui_surface(&gpu) to create and configure a GpuSurface for it. When the surface goes
-// away (Android sends the app to the background), use_gpu_surface fires with (0, 0): release
-// what was made for it, and make it again at the next size.
+// away (Android sends the app to the background, the view leaves the window), use_gpu_surface
+// fires with (0, 0): release what was made for it, and make it again at the next size.
 //
-// On the web and the desktop hosts GpuView is an empty box and use_gpu_surface never fires;
-// gpu_ui_surface and the WebGPU modules exist on iOS and Android only, so code that renders
-// sits under `#if defined(__ANDROID__) || defined(TARGET_OS_IPHONE)`.
+// On the web and the Linux host GpuView is an empty box and use_gpu_surface never fires;
+// gpu_ui_surface exists where GpuView draws, so code that renders sits under
+// `#if defined(__ANDROID__) || defined(__APPLE__) || defined(_WIN32)`.
 //
 // Touches on GpuView come through use_gpu_touch (each GpuTouch) or use_gpu_touches (the
-// fingers that are down, for a use_frame handler to read): see <gpu/touch>.
+// fingers that are down, for a use_frame handler to read): see <gpu/touch>. On the desktop
+// the mouse's left button is the finger with id 0 and the right one id 1, and the keyboard
+// comes through use_gpu_keys.
 
 import <mem>;
 import <result>;
@@ -24,12 +27,15 @@ import <string>;
 import <ui>;
 import <gpu/touch>;
 
-#if defined(__ANDROID__) || defined(TARGET_OS_IPHONE)
+#if defined(__ANDROID__) || defined(__APPLE__) || defined(_WIN32)
 import <gpu/raw>;
 import <gpu/core>;
 import <gpu/render>;
 
 extern *void gpu_ui_native_handle(*int width, *int height);
+#endif
+#ifdef _WIN32
+extern *void gpu_ui_native_instance();
 #endif
 
 // Parses "resize WIDTH HEIGHT" from the "gpu" native channel.
@@ -149,17 +155,73 @@ void use_gpu_touch(escaping fn(GpuTouch)->void on_touch) {
     return touches;
 }
 
-// Mounts a native GPU surface view (CAMetalLayer on iOS, SurfaceView on
-// Android) filling the box layout gives it.
+// A key on the mounted GpuView (the desktop hosts): down or up, and its name, valid during
+// the call: a letter or digit in lower case ("w", "1"), or "space", "tab", "escape",
+// "return", "backspace", "left", "right", "up", "down", "shift". A held key repeats no
+// down. On macOS Escape also reaches the host (its back).
+struct GpuKey {
+    bool down;
+    string name;
+}
+
+// Parses "key down NAME" / "key up NAME" from the "gpu" native channel.
+bool gpu_key_parse(string payload, *GpuKey out) {
+    if (payload == null || strncmp(payload, "key ", 4) != 0) return false;
+    if (strncmp(&payload[4], "down ", 5) == 0) {
+        out.down = true;
+        out.name = &payload[9];
+    } else if (strncmp(&payload[4], "up ", 3) == 0) {
+        out.down = false;
+        out.name = &payload[7];
+    } else {
+        return false;
+    }
+    return out.name[0] != 0;
+}
+
+struct _GpuKeyHandler {
+    fn(GpuKey)->void handler;
+}
+
+void _gpu_ui_release_key(escaping fn(GpuKey)->void handler) {
+    free_closure(handler);
+}
+
+// Calls on_key with each key that goes down or up while a GpuView is mounted (macOS and
+// Windows; the mobile hosts have no keyboard of their own). A text field being typed in keeps
+// its keys.
+void use_gpu_keys(escaping fn(GpuKey)->void on_key) {
+    static int tag;
+    *Slot slot = ui_slot(10, &tag);
+    *_GpuKeyHandler held = (*_GpuKeyHandler)slot.data;
+    if (held == null) {
+        held = alloc<_GpuKeyHandler>(1);
+        slot.data = held;
+        slot.dispose = void() {
+            _gpu_ui_release_key(held.handler);
+            free(held);
+        };
+    } else {
+        _gpu_ui_release_key(held.handler);
+    }
+    held.handler = on_key;
+    use_native_event("gpu", void(string payload) {
+        GpuKey key;
+        if (gpu_key_parse(payload, &key)) held.handler(key);
+    });
+}
+
+// Mounts a native GPU surface view (CAMetalLayer on iOS and macOS, SurfaceView on Android, a
+// child window on Windows) filling the box layout gives it.
 void GpuView(Style style) {
-#if defined(__ANDROID__) || defined(TARGET_OS_IPHONE)
+#if defined(__ANDROID__) || defined(__APPLE__) || defined(_WIN32)
     NativeView(style, "gpu", void(string name, string payload) {});
 #else
     Column(style) {}
 #endif
 }
 
-#if defined(__ANDROID__) || defined(TARGET_OS_IPHONE)
+#if defined(__ANDROID__) || defined(__APPLE__) || defined(_WIN32)
 // Creates and configures a GpuSurface for the currently mounted GpuView.
 Result<GpuSurface, string> gpu_ui_surface(*Gpu gpu) {
     int w = 0;
@@ -168,8 +230,12 @@ Result<GpuSurface, string> gpu_ui_surface(*Gpu gpu) {
     if (handle == null || w <= 0 || h <= 0) {
         return Err<GpuSurface, string>("gpu/ui: GpuView surface is not ready");
     }
-#ifdef TARGET_OS_IPHONE
+#if defined(__APPLE__)
     GpuSurface s = gpu.surface_metal(handle)?;
+    s.configure((uint32)w, (uint32)h);
+    return Ok<GpuSurface, string>(s);
+#elif defined(_WIN32)
+    GpuSurface s = gpu.surface_win32(gpu_ui_native_instance(), handle)?;
     s.configure((uint32)w, (uint32)h);
     return Ok<GpuSurface, string>(s);
 #elif defined(__ANDROID__)

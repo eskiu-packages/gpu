@@ -1,2 +1,5 @@
 [ios]
 frameworks = ["Metal"]
+
+[macos]
+frameworks = ["Metal"]
