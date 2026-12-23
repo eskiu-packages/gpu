@@ -3,3 +3,6 @@ frameworks = ["Metal"]
 
 [macos]
 frameworks = ["Metal"]
+
+[linux]
+libs = ["wayland-client", "X11"]

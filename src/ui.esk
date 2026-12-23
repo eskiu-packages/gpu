@@ -1,6 +1,6 @@
 // ui.esk: GpuView for eskiu-packages/ui apps on iOS (CAMetalLayer), Android (SurfaceView /
-// ANativeWindow), macOS (an NSView with a CAMetalLayer) and Windows (a child window). Import
-// <gpu/ui> alongside <ui> and <gpu>:
+// ANativeWindow), macOS (an NSView with a CAMetalLayer), Windows (a child window) and Linux
+// (a Wayland subsurface or an X11 child window). Import <gpu/ui> alongside <ui> and <gpu>:
 //
 //     use_gpu_surface(void(uint32 w, uint32 h) {
 //         ...
@@ -12,9 +12,8 @@
 // away (Android sends the app to the background, the view leaves the window), use_gpu_surface
 // fires with (0, 0): release what was made for it, and make it again at the next size.
 //
-// On the web and the Linux host GpuView is an empty box and use_gpu_surface never fires;
-// gpu_ui_surface exists where GpuView draws, so code that renders sits under
-// `#if defined(__ANDROID__) || defined(__APPLE__) || defined(_WIN32)`.
+// On the web GpuView is an empty box and use_gpu_surface never fires; gpu_ui_surface exists
+// where GpuView draws, so code that renders sits under `#ifndef __wasm__`.
 //
 // Touches on GpuView come through use_gpu_touch (each GpuTouch) or use_gpu_touches (the
 // fingers that are down, for a use_frame handler to read): see <gpu/touch>. On the desktop
@@ -27,7 +26,7 @@ import <string>;
 import <ui>;
 import <gpu/touch>;
 
-#if defined(__ANDROID__) || defined(__APPLE__) || defined(_WIN32)
+#ifndef __wasm__
 import <gpu/raw>;
 import <gpu/core>;
 import <gpu/render>;
@@ -36,6 +35,10 @@ extern *void gpu_ui_native_handle(*int width, *int height);
 #endif
 #ifdef _WIN32
 extern *void gpu_ui_native_instance();
+#endif
+#if defined(__linux__) && !defined(__ANDROID__)
+extern *void gpu_ui_native_display();
+extern int gpu_ui_native_kind();
 #endif
 
 // Parses "resize WIDTH HEIGHT" from the "gpu" native channel.
@@ -212,16 +215,17 @@ void use_gpu_keys(escaping fn(GpuKey)->void on_key) {
 }
 
 // Mounts a native GPU surface view (CAMetalLayer on iOS and macOS, SurfaceView on Android, a
-// child window on Windows) filling the box layout gives it.
+// child window on Windows, a subsurface or child window on Linux) filling the box layout
+// gives it.
 void GpuView(Style style) {
-#if defined(__ANDROID__) || defined(__APPLE__) || defined(_WIN32)
+#ifndef __wasm__
     NativeView(style, "gpu", void(string name, string payload) {});
 #else
     Column(style) {}
 #endif
 }
 
-#if defined(__ANDROID__) || defined(__APPLE__) || defined(_WIN32)
+#ifndef __wasm__
 // Creates and configures a GpuSurface for the currently mounted GpuView.
 Result<GpuSurface, string> gpu_ui_surface(*Gpu gpu) {
     int w = 0;
@@ -240,6 +244,15 @@ Result<GpuSurface, string> gpu_ui_surface(*Gpu gpu) {
     return Ok<GpuSurface, string>(s);
 #elif defined(__ANDROID__)
     GpuSurface s = gpu.surface_android(handle)?;
+    s.configure((uint32)w, (uint32)h);
+    return Ok<GpuSurface, string>(s);
+#else
+    GpuSurface s;
+    if (gpu_ui_native_kind() == 1) {
+        s = gpu.surface_wayland(gpu_ui_native_display(), handle)?;
+    } else {
+        s = gpu.surface_x11(gpu_ui_native_display(), (uint64)handle)?;
+    }
     s.configure((uint32)w, (uint32)h);
     return Ok<GpuSurface, string>(s);
 #endif
