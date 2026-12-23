@@ -4504,8 +4504,8 @@ Releases both programs and every value, gradient and optimizer tensor of the gra
 ## `<gpu/ui>`
 
 GpuView for eskiu-packages/ui apps on iOS (CAMetalLayer), Android (SurfaceView /
-ANativeWindow), macOS (an NSView with a CAMetalLayer) and Windows (a child window). Import
-`<gpu/ui>` alongside `<ui>` and `<gpu>`:
+ANativeWindow), macOS (an NSView with a CAMetalLayer), Windows (a child window) and Linux
+(a Wayland subsurface or an X11 child window). Import `<gpu/ui>` alongside `<ui>` and `<gpu>`:
 
 ```eskiu
 use_gpu_surface(void(uint32 w, uint32 h) {
@@ -4519,9 +4519,8 @@ gpu_ui_surface(&gpu) to create and configure a GpuSurface for it. When the surfa
 away (Android sends the app to the background, the view leaves the window), use_gpu_surface
 fires with (0, 0): release what was made for it, and make it again at the next size.
 
-On the web and the Linux host GpuView is an empty box and use_gpu_surface never fires;
-gpu_ui_surface exists where GpuView draws, so code that renders sits under
-`#if defined(__ANDROID__) || defined(__APPLE__) || defined(_WIN32)`.
+On the web GpuView is an empty box and use_gpu_surface never fires; gpu_ui_surface exists
+where GpuView draws, so code that renders sits under `#ifndef __wasm__`.
 
 Touches on GpuView come through use_gpu_touch (each GpuTouch) or use_gpu_touches (the
 fingers that are down, for a use_frame handler to read): see `<gpu/touch>`. On the desktop
@@ -4595,7 +4594,8 @@ void GpuView(Style style)
 ```
 
 Mounts a native GPU surface view (CAMetalLayer on iOS and macOS, SurfaceView on Android, a
-child window on Windows) filling the box layout gives it.
+child window on Windows, a subsurface or child window on Linux) filling the box layout
+gives it.
 
 ### gpu_ui_surface
 

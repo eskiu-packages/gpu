@@ -12,7 +12,7 @@ frame with eskiu-ui's `use_frame`, which runs while its first argument is true:
 ```eskiu
 import <ui>;
 import <gpu/ui>;
-#if defined(__ANDROID__) || defined(__APPLE__) || defined(_WIN32)
+#ifndef __wasm__
 import <gpu>;
 
 Gpu gpu;
@@ -24,7 +24,7 @@ void App() {
     *GpuTouches touches = use_gpu_touches();
     *Signal<bool> ready = use_signal<bool>(false);
     use_gpu_surface(void(uint32 w, uint32 h) {
-#if defined(__ANDROID__) || defined(__APPLE__) || defined(_WIN32)
+#ifndef __wasm__
         if (live) { surface.release(); gpu.release(); live = false; }
         if (w != 0) {   // (0, 0): the surface went away (the app went to the background)
             gpu = gpu_open().value;
@@ -35,7 +35,7 @@ void App() {
         ready.set(w != 0);
     });
     use_frame(ready.get(), void(Tick tick) {
-#if defined(__ANDROID__) || defined(__APPLE__) || defined(_WIN32)
+#ifndef __wasm__
         int n = touches.count();   // fingers down; touches.down has each one's id and position
         GpuFrame frame = surface.frame().value;
         GpuPass pass = gpu.pass(frame.view, GpuColor{n > 0 ? 0.6 : 0.08, 0.08, 0.1, 1.0}, null);
@@ -72,14 +72,19 @@ a `Scroll` (iOS cancels its touches for the scroll) nor inside a `Pressable`.
 
 ## The desktop
 
-On macOS (an `NSView` with a `CAMetalLayer`) and Windows (a child window) `GpuView` draws as
-on a phone, with the same `use_gpu_surface` and `gpu_ui_surface`. The mouse comes as touches:
+On macOS (an `NSView` with a `CAMetalLayer`), Windows (a child window) and Linux (a Wayland
+subsurface, or a child window under X11) `GpuView` draws as on a phone, with the same `use_gpu_surface` and `gpu_ui_surface`. The mouse comes as touches:
 the left button is the finger with id 0 and the right one id 1, each from its press to its
 release. `use_gpu_keys(fn(GpuKey))` gives the keyboard while a `GpuView` is mounted: `down`
 and `name` (a letter or digit in lower case, or `space`, `tab`, `escape`, `return`,
 `backspace`, the arrows `left` `right` `up` `down`, `shift`), the first press of a held key
-only. A text field being typed in keeps its keys, and on macOS so do the menus' (Command) and
-Escape reaches the host as well.
+only. A text field being typed in keeps its keys, and so do shortcuts (Command on macOS,
+Control, Alt or Super on Linux); Escape reaches the host as well.
 
-On the web and in the Linux host `GpuView` is an empty box and `use_gpu_surface` never fires,
-so the same app builds there; `gpu_ui_surface` exists where `GpuView` draws, hence the `#if`.
+On Linux the surface sits above the window's own drawing, so ui views laid over a `GpuView`
+are hidden under it there: put a game's controls beside it, or draw them in the frame. The
+package's `ui.toml` links `wayland-client` and `X11` (`[linux] libs`).
+
+On the web `GpuView` is an empty box and `use_gpu_surface` never fires, so the same app
+builds there; `gpu_ui_surface` exists where `GpuView` draws, so rendering code sits under
+`#ifndef __wasm__`.

@@ -8,6 +8,11 @@ All notable changes to this package are documented in this file. The format is b
 ### Added
 
 - `<gpu/ui>` on macOS and Windows: `GpuView` draws there (a `CAMetalLayer` view, a child window) with the same `use_gpu_surface` and `gpu_ui_surface`; the mouse's buttons come as touches (left id 0, right id 1) and `use_gpu_keys` gives the keyboard (`GpuKey`). The package's `ui.toml` links Metal on macOS.
+- `<gpu/ui>` on Linux (the GTK 4 host): `GpuView` is a Wayland subsurface or an X11 child window over the view's area, with the mouse and keys as on macOS and Windows. ui views laid over it are hidden under it there. The package's `ui.toml` links `wayland-client` and `X11`.
+
+### Changed
+
+- `gpu_ui_surface` and the rest of `<gpu/ui>`'s native side exist everywhere but the web: code that renders into a `GpuView` sits under `#ifndef __wasm__`.
 
 ## [0.8.0] - 2026-11-26
 
