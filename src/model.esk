@@ -167,8 +167,12 @@ const int _GM_GL_JOINTS = 256;
 const int _GM_GL_TARGETS = 256;
 const uint32 _GM_GL_MORPH_WIDTH = 1024;
 
+// The storage joints are four vec4 columns per matrix: some Adreno Vulkan drivers misread
+// array<mat4x4<f32>> in a storage buffer.
 string _gpu_model_storage =
-    "@group(0) @binding(3) var<storage, read> joints: array<mat4x4<f32>>;\n"
+    "@group(0) @binding(3) var<storage, read> joints: array<vec4<f32>>;\n"
+    "fn joint_at(i: u32) -> mat4x4<f32> { let b = i * 4u;\n"
+    "    return mat4x4<f32>(joints[b], joints[b + 1u], joints[b + 2u], joints[b + 3u]); }\n"
     "@group(0) @binding(14) var<storage, read> morph: array<vec4<f32>>;\n"
     "@group(0) @binding(15) var<storage, read> morph_w: array<f32>;\n"
     "fn morph_at(i: u32) -> vec4<f32> { return morph[i]; }\n"
@@ -179,7 +183,8 @@ string _gpu_model_uniform =
     "@group(0) @binding(14) var morph: texture_2d<f32>;\n"
     "@group(0) @binding(15) var<uniform> morph_w: array<vec4<f32>, 64>;\n"
     "fn morph_at(i: u32) -> vec4<f32> { return textureLoad(morph, vec2<i32>(i32(i % 1024u), i32(i / 1024u)), 0); }\n"
-    "fn morph_weight(t: u32) -> f32 { return morph_w[t / 4u][t % 4u]; }\n";
+    "fn morph_weight(t: u32) -> f32 { return morph_w[t / 4u][t % 4u]; }\n"
+    "fn joint_at(i: u32) -> mat4x4<f32> { return joints[i]; }\n";
 
 string _gpu_model_shader =
     "struct Frame { view_proj: mat4x4<f32>, eye: vec4<f32>, light_dir: vec4<f32>, light_color: vec4<f32>, ambient: vec4<f32>,\n"
@@ -230,8 +235,8 @@ string _gpu_model_shader =
     "    }\n"
     "    s.skin = mat4x4<f32>(vec4(1.0, 0.0, 0.0, 0.0), vec4(0.0, 1.0, 0.0, 0.0), vec4(0.0, 0.0, 1.0, 0.0), vec4(0.0, 0.0, 0.0, 1.0));\n"
     "    if (draw.flags.x > 0.5) {\n"
-    "        s.skin = joints[u32(v.joint.x)] * v.weight.x + joints[u32(v.joint.y)] * v.weight.y\n"
-    "             + joints[u32(v.joint.z)] * v.weight.z + joints[u32(v.joint.w)] * v.weight.w;\n"
+    "        s.skin = joint_at(u32(v.joint.x)) * v.weight.x + joint_at(u32(v.joint.y)) * v.weight.y\n"
+    "             + joint_at(u32(v.joint.z)) * v.weight.z + joint_at(u32(v.joint.w)) * v.weight.w;\n"
     "    }\n"
     "    return s;\n"
     "}\n"

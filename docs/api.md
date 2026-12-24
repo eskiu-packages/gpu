@@ -2238,14 +2238,20 @@ struct GpuJoints {
 
 A skin's joint matrices in a GPU buffer, for skinning in your own shader:
 joint j's matrix (joint world matrix times inverse bind matrix) is the
-mat4x4<f32> at byte j * 64. Gpu_joints makes a storage buffer
-(var<storage, read> joints: array<mat4x4<f32>>); Gpu_joints_uniform a
-uniform buffer of capacity matrices (var<uniform> joints:
-array<mat4x4<f32>, capacity>), for targets without vertex storage buffers.
-As in glTF, a skinned mesh ignores its own node's transform:
+mat4x4<f32> at byte j * 64. Gpu_joints makes a storage buffer; declare it
+as four vec4 columns per matrix (var<storage, read> joints:
+array<vec4<f32>>), since some Adreno Vulkan drivers misread
+array<mat4x4<f32>> there. Gpu_joints_uniform makes a uniform buffer of
+capacity matrices (var<uniform> joints: array<mat4x4<f32>, capacity>), for
+targets without vertex storage buffers. As in glTF, a skinned mesh ignores
+its own node's transform:
 
 ```eskiu
-let skin = joints[j.x] * w.x + joints[j.y] * w.y + joints[j.z] * w.z + joints[j.w] * w.w;
+fn joint_at(i: u32) -> mat4x4<f32> {
+    let b = i * 4u;
+    return mat4x4<f32>(joints[b], joints[b + 1u], joints[b + 2u], joints[b + 3u]);
+}
+let skin = joint_at(j.x) * w.x + joint_at(j.y) * w.y + joint_at(j.z) * w.z + joint_at(j.w) * w.w;
 out.pos = view_proj * skin * vec4(p, 1.0);
 ```
 
