@@ -14,6 +14,10 @@ All notable changes to this package are documented in this file. The format is b
 
 - `gpu_ui_surface` and the rest of `<gpu/ui>`'s native side exist everywhere but the web: code that renders into a `GpuView` sits under `#ifndef __wasm__`.
 
+### Fixed
+
+- Skinned models no longer stretch on Adreno GPUs (seen on an Adreno 613 with Vulkan): the model shader reads the joint storage buffer as `vec4` columns, which those drivers misread as an array of `mat4x4`. The buffer layout is unchanged, and the `Gpu_joints` docs show the same form for your own shaders.
+
 ## [0.8.0]
 
 ### Added
