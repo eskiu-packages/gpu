@@ -3,26 +3,18 @@
 All notable changes to this package are documented in this file. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
-
-### Added
-
-- `gpu_set_pipeline_cache` and `Gpu_save_pipeline_cache`: on Android the Vulkan driver keeps the pipelines it compiled in a file, so the next start skips compiling them again (`docs/mobile.md`). They do nothing on other platforms.
-
-### Changed
-
-- Android links wgpu-native's branch for Eskiu (`eskiu-packages/wgpu-native`, release `v29.0.1.1-eskiu.1`), which is wgpu-native 29.0.1.1 with the pipeline cache calls.
-
 ## [0.8.1] - 2026-12-23
 
 ### Added
 
 - `<gpu/ui>` on macOS and Windows: `GpuView` draws there (a `CAMetalLayer` view, a child window) with the same `use_gpu_surface` and `gpu_ui_surface`; the mouse's buttons come as touches (left id 0, right id 1) and `use_gpu_keys` gives the keyboard (`GpuKey`). The package's `ui.toml` links Metal on macOS.
 - `<gpu/ui>` on Linux (the GTK 4 host): `GpuView` is a Wayland subsurface or an X11 child window over the view's area, with the mouse and keys as on macOS and Windows. ui views laid over it are hidden under it there. The package's `ui.toml` links `wayland-client` and `X11`.
+- `gpu_set_pipeline_cache` and `Gpu_save_pipeline_cache`: on Android the Vulkan driver keeps the pipelines it compiled in a file, so the next start skips compiling them again (`docs/mobile.md`). They do nothing on other platforms.
 
 ### Changed
 
 - `gpu_ui_surface` and the rest of `<gpu/ui>`'s native side exist everywhere but the web: code that renders into a `GpuView` sits under `#ifndef __wasm__`.
+- Android links wgpu-native's branch for Eskiu (`eskiu-packages/wgpu-native`, release `v29.0.1.1-eskiu.1`), which is wgpu-native 29.0.1.1 with the pipeline cache calls.
 
 ### Fixed
 
