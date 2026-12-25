@@ -10,7 +10,8 @@ main = "examples/compute.esk"
 [web]
 assets = ["web/gpu-naga.wasm"]
 
-# wgpu-native's own release archives, fetched by eskiuc build / run / test / fetch.
+# wgpu-native's own release archives, fetched by eskiuc build / run / test / fetch; Android's are
+# from wgpu-native's branch for Eskiu (eskiu-packages/wgpu-native), with the pipeline cache.
 [native.wgpu_native]
 macos-arm64 = { url = "https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-macos-aarch64-release.zip", sha256 = "a5797a37b1adf720bcd5dcffb291edbbd5b7b14be0a3874c28e6393a655a7a3e" }
 macos-x86_64 = { url = "https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-macos-x86_64-release.zip", sha256 = "8e2f7378548ddd0e2cf21e7d864dda46e953f0af724855a33778b85ead206d41" }
@@ -20,8 +21,8 @@ windows-x86_64 = { url = "https://github.com/gfx-rs/wgpu-native/releases/downloa
 ios-arm64 = { url = "https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-ios-aarch64-release.zip", sha256 = "e36c9913b9e5095a530fa9121c50b16a4e3dd020e1eebf601f2f47ce24d56941" }
 ios-arm64-simulator = { url = "https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-ios-aarch64-simulator-release.zip", sha256 = "750e706765bef3744313745194774d095c916fc21d2a0e7d4d7b0bc4d0c92789" }
 ios-x86_64-simulator = { url = "https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-ios-x86_64-simulator-release.zip", sha256 = "94f67e1b268e8dd31b8e59b32f211ac469f09ed7950fceee52bd84f0623da3d9" }
-android-arm64 = { url = "https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-android-aarch64-release.zip", sha256 = "721741f1b05a20c1738166bedf7a5efb2ba4b382da689526d3fc33de22bdd573" }
-android-x86_64 = { url = "https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-android-x86_64-release.zip", sha256 = "ef16fc0644bf0e308a39ac4516742da8e22d8c201d3a542cc5baf533d272c491" }
+android-arm64 = { url = "https://github.com/eskiu-packages/wgpu-native/releases/download/v29.0.1.1-eskiu.1/wgpu-android-aarch64-release.zip", sha256 = "a7b096a4505150f98f23130f77f2850425272461c159cd48ba0b2dcde7d94335" }
+android-x86_64 = { url = "https://github.com/eskiu-packages/wgpu-native/releases/download/v29.0.1.1-eskiu.1/wgpu-android-x86_64-release.zip", sha256 = "2adafafa765a06e0e45aab34f1a94566c412242194fd9e50239d153eb1545ec6" }
 
 # SDL3 (<gpu/window>), built by tools/sdl3_prebuilt.sh and published by the SDL3 prebuilt
 # workflow as the release sdl3-3.4.18 (its job summary has this table).
