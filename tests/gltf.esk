@@ -170,6 +170,8 @@ void extensions() {
           && near(t.rotation, 0.5) && near(t.tscale.x, 2.0) && near(t.tscale.y, 3.0));
     check("texture transform's texCoord wins", t.texcoord == 1);
     check("hidden node", g.nodes.data[0].hidden && !g.nodes.data[1].hidden && !g.nodes.data[2].hidden);
+    *GltfAnimSampler smp = g.animations.data[0].samplers.data;
+    check("samplers of one input share its times", smp[0].times == smp[1].times && smp[1].times == smp[2].times && smp[0].times_shared);
     check("pointer channels kept, unknown pointer dropped", g.animations.data[0].channels.size == 3);
     int v0 = g.material_version;
     g.animate(0, 0.25);

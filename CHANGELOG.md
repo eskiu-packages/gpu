@@ -8,6 +8,7 @@ All notable changes to this package are documented in this file. The format is b
 ### Changed
 
 - Pipelines and compute kernels release their shader module as soon as they are made, so a program no longer keeps every parsed shader in memory. It takes effect with a wgpu-native whose pipelines do not hold the module either (`eskiu-packages/wgpu-native`): 200 pipelines and 50 kernels with large shaders went from 884 to 243 MB on macOS. `GpuPipeline.module` and `GpuKernel.module` are null after creation.
+- A glTF's animation samplers that read their key times from one accessor share one copy of them.
 
 ## [0.8.1] - 2026-12-23
 

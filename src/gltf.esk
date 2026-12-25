@@ -210,7 +210,8 @@ struct GltfAnimChannel {
 // Key times and values; width is the floats per value (3 or 4, 1 for morph
 // weights, which hold one value per target for each key). A cubic spline
 // stores in-tangent, value and out-tangent for each key. value_count is the
-// number of values (of width floats) in values.
+// number of values (of width floats) in values. The samplers that read their key times from
+// one accessor share one array of them (times_shared: the Gltf frees it, once).
 struct GltfAnimSampler {
     uint32 count;
     *float times;
@@ -218,6 +219,7 @@ struct GltfAnimSampler {
     int width;
     int interpolation;
     uint32 value_count;
+    bool times_shared;
 }
 
 // An animation: its channels, the samplers they use, and duration, the last key time in
@@ -258,6 +260,7 @@ struct _GltfAccessor {
     int sparse_index_ctype;
     int sparse_value_view;
     uint64 sparse_value_offset;
+    *float times;   // its values once an animation reads them as key times
 }
 
 // A loaded glTF model. Every index field refers to these lists; roots are the root nodes

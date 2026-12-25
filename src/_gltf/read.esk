@@ -294,13 +294,14 @@ void Gltf_free(*Gltf self) {
     for (i in 0..self.animations.size) {
         GltfAnimation* a = &self.animations.data[i];
         for (s in 0..a.samplers.size) {
-            free(a.samplers.data[s].times);
+            if (!a.samplers.data[s].times_shared) free(a.samplers.data[s].times);
             free(a.samplers.data[s].values);
         }
         List_free(&a.samplers);
         List_free(&a.channels);
         String_free(&a.name);
     }
+    for (i in 0..self._accessors.size) free(self._accessors.data[i].times);
     for (i in 0..self._buffers.size) {
         if (self._buffers.data[i].owned) free(self._buffers.data[i].data);
     }

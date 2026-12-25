@@ -893,13 +893,15 @@ struct GltfAnimSampler {
     int width;
     int interpolation;
     uint32 value_count;
+    bool times_shared;
 }
 ```
 
 Key times and values; width is the floats per value (3 or 4, 1 for morph
 weights, which hold one value per target for each key). A cubic spline
 stores in-tangent, value and out-tangent for each key. value_count is the
-number of values (of width floats) in values.
+number of values (of width floats) in values. The samplers that read their key times from
+one accessor share one array of them (times_shared: the Gltf frees it, once).
 
 ### GltfAnimation
 

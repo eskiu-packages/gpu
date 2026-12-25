@@ -622,7 +622,10 @@ string _gltf_read_animations(*Gltf g, *JsonValue root) {
                     smp.width = g._accessors.data[out].ncomp;
                     uint32 per = smp.interpolation == GLTF_CUBIC ? smp.count * 3 : smp.count;
                     if (smp.width >= 1 && smp.width <= 4 && _gltf_count(g, out) >= per) {
-                        smp.times = _gltf_floats(g, input, 1);
+                        _GltfAccessor* keys = &g._accessors.data[input];
+                        if (keys.times == null) keys.times = _gltf_floats(g, input, 1);
+                        smp.times = keys.times;
+                        smp.times_shared = true;
                         smp.values = _gltf_floats(g, out, smp.width);
                         smp.value_count = _gltf_count(g, out);
                         for (k in 0..smp.count) {
