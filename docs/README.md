@@ -96,7 +96,8 @@ Linux (software Vulkan, no GPU needed) and macOS.
 
 The package's `eskiu.toml` names wgpu-native 29's own release archives for macOS (arm64 and
 x86-64), Linux (x86-64 and arm64), Windows x86-64, iOS (arm64 device, arm64 simulator and
-x86-64 simulator) and Android (arm64 and x86-64): the first build that links it
+x86-64 simulator) and, from wgpu-native's branch for Eskiu (the same version with a pipeline
+cache, `eskiu-packages/wgpu-native`), Android (arm64 and x86-64): the first build that links it
 (`eskiuc build`, `run`, `test`, or a `--target` cross-build) downloads the one for the
 target platform, checks its SHA-256 and keeps it in `~/.eskiu/native`, and every build links
 against it with no `-L` (on Windows the DLL is copied next to the program; `ui build ios`
