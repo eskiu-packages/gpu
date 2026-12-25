@@ -174,7 +174,7 @@ int _vrx_geometry(*_Vrx v, _Pb b, *_Pb skin) {
         List<uint32> idx;
         int mode = GLTF_TRIANGLES;
         _vrx_indices(elements.data[e], &idx, &mode);
-        if (idx.size == 0 || by[_VRX_VERTEX] < 0) {
+        if (idx.size == 0 || vcount == 0) {
             List_free(&idx);
             continue;
         }

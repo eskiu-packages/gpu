@@ -113,7 +113,7 @@ void ramp(*uint8 out, int n, int v) {
 }
 
 Result<int, string> ktx2_rgba8(*Gpu gpu) {
-    uint8[64] img;
+    uint8[96] img;
     uint8[64] got;
     K2 k = K2{vk: 37, w: 4, h: 4, faces: 1, levels: 3};
     defer K2_free(&k);
