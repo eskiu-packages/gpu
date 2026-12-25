@@ -265,10 +265,10 @@ struct GpuPipelineDesc {
     uint32 target_count;
 }
 
-// A render pipeline made by Gpu_pipeline: the shader module, the pipeline, and the group 0
+// A render pipeline made by Gpu_pipeline: the pipeline and the group 0
 // bindings set with bind(), bind_texture(), bind_view() and bind_sampler() with the bind
 // group made from them (group, rebuilt when group_stale). It keeps a copy of the Gpu that
-// made it.
+// made it. module is null once the pipeline is made.
 struct GpuPipeline {
     Gpu gpu;
     WGPUShaderModule module;

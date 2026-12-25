@@ -124,9 +124,9 @@ struct GpuBuffer {
     uint64 size;
 }
 
-// A compute pipeline made by Gpu_kernel: the shader module, the pipeline, the layout of
-// its bind group 0 and the buffers bound so far with bind(). It keeps a copy of the Gpu
-// that made it.
+// A compute pipeline made by Gpu_kernel: the pipeline, the layout of its bind group 0
+// and the buffers bound so far with bind(). It keeps a copy of the Gpu that made it. module is
+// null once the pipeline is made.
 struct GpuKernel {
     Gpu gpu;
     WGPUShaderModule module;
@@ -469,6 +469,13 @@ WGPUShaderModule _gpu_module(*Gpu g, string wgsl) {
     return wgpuDeviceCreateShaderModule(g.device, &md);
 }
 
+// Releases *module once its pipeline is made (or failed): the pipeline does not need it, and
+// a parsed shader holds up to a megabyte.
+void _gpu_drop_module(*WGPUShaderModule module) {
+    if (*module != null) wgpuShaderModuleRelease(*module);
+    *module = null;
+}
+
 // A compute kernel: the function entry of the WGSL source, with the layout
 // of its bind group 0 taken from the shader.
 Result<GpuKernel, string> Gpu_kernel(*Gpu self, string wgsl, string entry) {
@@ -484,6 +491,7 @@ Result<GpuKernel, string> Gpu_kernel(*Gpu self, string wgsl, string entry) {
     _gpu_push(self);
     WGPUComputePipelineDescriptor pd = WGPUComputePipelineDescriptor{compute: WGPUComputeState{module: k.module, entryPoint: gpu_str(entry)}};
     k.pipeline = wgpuDeviceCreateComputePipeline(self.device, &pd);
+    _gpu_drop_module(&k.module);
     if (k.pipeline != null) {
         k.layout = wgpuComputePipelineGetBindGroupLayout(k.pipeline, 0);
         _gpu_counts.compute_pipelines++;
@@ -540,11 +548,10 @@ void GpuKernel_release(*GpuKernel self) {
         wgpuComputePipelineRelease(self.pipeline);
         _gpu_counts.compute_pipelines--;
     }
-    if (self.module != null) wgpuShaderModuleRelease(self.module);
+    _gpu_drop_module(&self.module);
     List_free(&self.entries);
     self.layout = null;
     self.pipeline = null;
-    self.module = null;
 }
 
 import "_core/cache.esk";

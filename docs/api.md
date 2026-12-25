@@ -184,9 +184,9 @@ struct GpuKernel {
 }
 ```
 
-A compute pipeline made by Gpu_kernel: the shader module, the pipeline, the layout of
-its bind group 0 and the buffers bound so far with bind(). It keeps a copy of the Gpu
-that made it.
+A compute pipeline made by Gpu_kernel: the pipeline, the layout of its bind group 0
+and the buffers bound so far with bind(). It keeps a copy of the Gpu that made it. module is
+null once the pipeline is made.
 
 ### gpu_str
 
@@ -2986,10 +2986,10 @@ struct GpuPipeline {
 }
 ```
 
-A render pipeline made by Gpu_pipeline: the shader module, the pipeline, and the group 0
+A render pipeline made by Gpu_pipeline: the pipeline and the group 0
 bindings set with bind(), bind_texture(), bind_view() and bind_sampler() with the bind
 group made from them (group, rebuilt when group_stale). It keeps a copy of the Gpu that
-made it.
+made it. module is null once the pipeline is made.
 
 ### GpuBindLayout
 
