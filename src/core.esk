@@ -297,7 +297,10 @@ Result<Gpu, string> gpu_open() {
     g.etc2 = _gpu_want(&g, WGPUFeatureName_TextureCompressionETC2, &features[0], &nfeatures);
     g.astc = _gpu_want(&g, WGPUFeatureName_TextureCompressionASTC, &features[0], &nfeatures);
     if (!g.webgl2) g.timestamps = _gpu_want(&g, WGPUFeatureName_TimestampQuery, &features[0], &nfeatures);
-    bool cache = _gpu_cache_wanted() && _gpu_want(&g, (WGPUFeatureName)WGPUNativeFeature_PipelineCache, &features[0], &nfeatures);
+    bool cache = false;
+#ifdef __ANDROID__
+    cache = _gpu_cache_wanted() && _gpu_want(&g, (WGPUFeatureName)WGPUNativeFeature_PipelineCache, &features[0], &nfeatures);
+#endif
     g.max_buffer = limits.maxBufferSize;
     WGPUAdapterInfo info;
     wgpuAdapterGetInfo(g.adapter, &info);
