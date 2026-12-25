@@ -322,6 +322,28 @@ void GpuKernel_release(*GpuKernel self)
 Releases the pipeline, its layout and shader module, and the list of bindings (not the
 bound buffers).
 
+### gpu_set_pipeline_cache
+
+```eskiu
+void gpu_set_pipeline_cache(string path)
+```
+
+Names the file the pipeline cache lives in, such as one in the app's data folder; null or
+"" turns it off. Call it before gpu_open: that device and the next ones read the file (a
+missing one, or one from another GPU or driver, starts empty) and every pipeline they make
+uses the cache. Gpu_save_pipeline_cache writes it. Android only; elsewhere it does nothing.
+
+### Gpu_save_pipeline_cache
+
+```eskiu
+bool Gpu_save_pipeline_cache(*Gpu self)
+```
+
+Writes the pipeline cache to the file gpu_set_pipeline_cache named, through a temporary file
+and a rename (a crash mid-write keeps the old file). Call it once the app's pipelines exist,
+after loading, and when the app goes to the background. False when there is no cache (not
+Android, no file named, or a driver without one) or the file could not be written.
+
 
 ## `<gpu/external>`
 

@@ -3,6 +3,16 @@
 All notable changes to this package are documented in this file. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- `gpu_set_pipeline_cache` and `Gpu_save_pipeline_cache`: on Android the Vulkan driver keeps the pipelines it compiled in a file, so the next start skips compiling them again (`docs/mobile.md`). They do nothing on other platforms.
+
+### Changed
+
+- Android links wgpu-native's branch for Eskiu (`eskiu-packages/wgpu-native`, release `v29.0.1.1-eskiu.1`), which is wgpu-native 29.0.1.1 with the pipeline cache calls.
+
 ## [0.8.1] - 2026-12-23
 
 ### Added

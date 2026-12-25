@@ -70,6 +70,27 @@ view, and gestures elsewhere are unaffected. A finger that starts on the `GpuVie
 its own even when it drags across a pan or scroll around it. Put a `GpuView` neither inside
 a `Scroll` (iOS cancels its touches for the scroll) nor inside a `Pressable`.
 
+## Loading faster on Android
+
+Each render and compute pipeline a game makes is compiled by the GPU driver when it is made,
+and a scene with a few hundred of them can spend seconds there at every start. On Android
+(Vulkan) the driver can keep what it compiled in a file: name it with `gpu_set_pipeline_cache`
+before the device opens, and write it with `Gpu_save_pipeline_cache` once the pipelines exist
+and when the app goes to the background. The next start reads it and skips most of the work.
+
+```eskiu
+String path = String{};
+path_join(&path, ui_data_dir(), "pipelines.bin");
+gpu_set_pipeline_cache(path.data);
+// ... the GpuView's surface opens the device, the game loads its scene ...
+Gpu_save_pipeline_cache(&gpu);
+```
+
+A file from another GPU or driver version starts an empty cache, so an update of the phone's
+drivers costs one slow start. On other platforms both calls do nothing (Metal and DirectX 12
+keep their own caches), so the code needs no `#ifdef`. On Android the package links
+wgpu-native's branch for Eskiu, which adds the cache calls (docs/dev/pipeline-cache.md).
+
 ## The desktop
 
 On macOS (an `NSView` with a `CAMetalLayer`), Windows (a child window) and Linux (a Wayland
