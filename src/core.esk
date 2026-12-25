@@ -18,6 +18,7 @@
 // device renders through WebGL2 and has no compute.
 
 import <io>;
+import <fs>;
 import <mem>;
 import <string>;
 import <list>;
@@ -42,6 +43,8 @@ extern int emscripten_run_script_int(string script);
 
 struct _GpuState {
     String uncaptured;
+    // the device's pipeline cache (WGPUPipelineCache, Android only: _core/cache.esk)
+    *void pipeline_cache;
 }
 
 // f16 and subgroups say whether shaders may use f16 values and subgroup
@@ -294,6 +297,7 @@ Result<Gpu, string> gpu_open() {
     g.etc2 = _gpu_want(&g, WGPUFeatureName_TextureCompressionETC2, &features[0], &nfeatures);
     g.astc = _gpu_want(&g, WGPUFeatureName_TextureCompressionASTC, &features[0], &nfeatures);
     if (!g.webgl2) g.timestamps = _gpu_want(&g, WGPUFeatureName_TimestampQuery, &features[0], &nfeatures);
+    bool cache = _gpu_cache_wanted() && _gpu_want(&g, (WGPUFeatureName)WGPUNativeFeature_PipelineCache, &features[0], &nfeatures);
     g.max_buffer = limits.maxBufferSize;
     WGPUAdapterInfo info;
     wgpuAdapterGetInfo(g.adapter, &info);
@@ -318,12 +322,14 @@ Result<Gpu, string> gpu_open() {
     }
     g.device = (WGPUDevice)w.handle;
     g.queue = wgpuDeviceGetQueue(g.device);
+    if (cache) _gpu_cache_open(&g);
     return Ok<Gpu, string>(g);
 }
 
 // Releases the queue, device, adapter and instance and zeroes the Gpu. Release every
 // object made from it first.
 void Gpu_release(*Gpu self) {
+    _gpu_cache_release(self);
     if (self.queue != null) wgpuQueueRelease(self.queue);
     if (self.device != null) wgpuDeviceRelease(self.device);
     if (self.adapter != null) wgpuAdapterRelease(self.adapter);
@@ -537,3 +543,5 @@ void GpuKernel_release(*GpuKernel self) {
     self.pipeline = null;
     self.module = null;
 }
+
+import "_core/cache.esk";

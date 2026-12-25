@@ -1,0 +1,77 @@
+// The pipeline cache on Android (docs/dev/pipeline-cache.md): the Vulkan driver keeps the
+// pipelines it compiled in a file, so the next start does not compile them again. The four
+// calls come from wgpu-native's branch for Eskiu (eskiu-packages/wgpu-native, branch eskiu),
+// which [native.wgpu_native] names for Android; everywhere else the calls below do nothing.
+
+#ifdef __ANDROID__
+extern *void wgpuDeviceCreatePipelineCache(WGPUDevice device, *void data, uint64 size);
+extern uint64 wgpuPipelineCacheGetData(*void cache, *void out, uint64 capacity);
+extern void wgpuPipelineCacheRelease(*void cache);
+extern void wgpuDeviceSetPipelineCache(WGPUDevice device, *void cache);
+#endif
+
+String _gpu_cache_path;
+
+// Names the file the pipeline cache lives in, such as one in the app's data folder; null or
+// "" turns it off. Call it before gpu_open: that device and the next ones read the file (a
+// missing one, or one from another GPU or driver, starts empty) and every pipeline they make
+// uses the cache. Gpu_save_pipeline_cache writes it. Android only; elsewhere it does nothing.
+void gpu_set_pipeline_cache(string path) {
+    String_clear(&_gpu_cache_path);
+    if (path != null) String_append(&_gpu_cache_path, path);
+}
+
+bool _gpu_cache_wanted() {
+#ifdef __ANDROID__
+    return _gpu_cache_path.len > 0;
+#else
+    return false;
+#endif
+}
+
+void _gpu_cache_open(*Gpu g) {
+#ifdef __ANDROID__
+    int64 n = 0;
+    *uint8 data = fs_read_all(_gpu_cache_path.data, &n);
+    *void c = wgpuDeviceCreatePipelineCache(g.device, data, data != null ? (uint64)n : (uint64)0);
+    if (data != null) free(data);
+    if (c == null) return;
+    wgpuDeviceSetPipelineCache(g.device, c);
+    g.state.pipeline_cache = c;
+#endif
+}
+
+void _gpu_cache_release(*Gpu g) {
+#ifdef __ANDROID__
+    if (g.state == null || g.state.pipeline_cache == null) return;
+    wgpuDeviceSetPipelineCache(g.device, null);
+    wgpuPipelineCacheRelease(g.state.pipeline_cache);
+    g.state.pipeline_cache = null;
+#endif
+}
+
+// Writes the pipeline cache to the file gpu_set_pipeline_cache named, through a temporary file
+// and a rename (a crash mid-write keeps the old file). Call it once the app's pipelines exist,
+// after loading, and when the app goes to the background. False when there is no cache (not
+// Android, no file named, or a driver without one) or the file could not be written.
+bool Gpu_save_pipeline_cache(*Gpu self) {
+#ifdef __ANDROID__
+    if (self.state == null || self.state.pipeline_cache == null) return false;
+    uint64 n = wgpuPipelineCacheGetData(self.state.pipeline_cache, null, 0);
+    if (n == 0) return false;
+    *uint8 buf = alloc<uint8>((int64)n);
+    if (buf == null) return false;
+    bool ok = wgpuPipelineCacheGetData(self.state.pipeline_cache, buf, n) == n;
+    if (ok) {
+        String tmp = String{};
+        String_append(&tmp, _gpu_cache_path.data);
+        String_append(&tmp, ".tmp");
+        ok = fs_write_all(tmp.data, buf, (int64)n) == 1 && fs_rename(tmp.data, _gpu_cache_path.data) == 0;
+        String_free(&tmp);
+    }
+    free(buf);
+    return ok;
+#else
+    return false;
+#endif
+}
