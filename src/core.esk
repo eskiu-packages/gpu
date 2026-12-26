@@ -233,8 +233,49 @@ bool _gpu_want(*Gpu g, WGPUFeatureName feature, *WGPUFeatureName list, *uint64 n
 // optional feature listed on Gpu that it has. Fails with "no WebGPU instance", "no GPU
 // adapter" or "no GPU device" and the driver's message; in a browser also with "no
 // WebGPU in this browser". A browser whose WebGPU is missing or gives no adapter gets the
-// WebGL2 backend, with Gpu.webgl2 set (docs/web.md).
+// WebGL2 backend, with Gpu.webgl2 set (docs/web.md). On Windows it takes DirectX 12 when a
+// real GPU has it; gpu_open_on picks another backend.
 Result<Gpu, string> gpu_open() {
+    return gpu_open_on(WGPUBackendType_Undefined);
+}
+
+// The adapter for `backend` (WGPUBackendType_Undefined: any) into g.adapter; false with
+// the driver's message in w when there is none.
+bool _gpu_adapter(*Gpu g, WGPUBackendType backend, *_GpuWait w) {
+    w.done = 0;
+    w.handle = null;
+    w.msg.clear();
+    WGPURequestAdapterOptions opts = WGPURequestAdapterOptions{powerPreference: WGPUPowerPreference_HighPerformance, backendType: backend};
+    WGPURequestAdapterCallbackInfo ai = WGPURequestAdapterCallbackInfo{mode: WGPUCallbackMode_AllowSpontaneous, callback: (*void)_gpu_on_adapter, userdata1: w};
+    w.future = wgpuInstanceRequestAdapter(g.instance, &opts, ai).id;
+    _gpu_wait(g, w);
+    if (w.status != WGPURequestAdapterStatus_Success || w.handle == null) return false;
+    g.adapter = (WGPUAdapter)w.handle;
+    return true;
+}
+
+#ifdef _WIN32
+// DirectX 12 on a real GPU: it scales a surface smaller than its window, where a Vulkan
+// driver may not. Its software adapter (WARP) does not count, as another backend may have a GPU.
+bool _gpu_adapter_dx12(*Gpu g, *_GpuWait w) {
+    if (!_gpu_adapter(g, WGPUBackendType_D3D12, w)) return false;
+    WGPUAdapterInfo info;
+    wgpuAdapterGetInfo(g.adapter, &info);
+    bool real = info.adapterType != WGPUAdapterType_CPU;
+    wgpuAdapterInfoFreeMembers(info);
+    if (!real) {
+        wgpuAdapterRelease(g.adapter);
+        g.adapter = null;
+    }
+    return real;
+}
+#endif
+
+// gpu_open on one backend: WGPUBackendType_Vulkan, _D3D12, _Metal or _OpenGL; "no GPU
+// adapter" when the machine does not have it. A program that computes may want Vulkan on
+// Windows, where DirectX 12 has no f16 or subgroups without dxcompiler.dll next to the
+// program. A browser ignores it.
+Result<Gpu, string> gpu_open_on(WGPUBackendType backend) {
     Gpu g;
 #ifdef __EMSCRIPTEN__
     // The browser's WebGPU when it has an adapter, else the WebGL2 backend.
@@ -252,15 +293,14 @@ Result<Gpu, string> gpu_open() {
 #endif
     _GpuWait w;
     defer String_free(&w.msg);
-    WGPURequestAdapterOptions opts = WGPURequestAdapterOptions{powerPreference: WGPUPowerPreference_HighPerformance};
-    WGPURequestAdapterCallbackInfo ai = WGPURequestAdapterCallbackInfo{mode: WGPUCallbackMode_AllowSpontaneous, callback: (*void)_gpu_on_adapter, userdata1: &w};
-    w.future = wgpuInstanceRequestAdapter(g.instance, &opts, ai).id;
-    _gpu_wait(&g, &w);
-    if (w.status != WGPURequestAdapterStatus_Success || w.handle == null) {
+    bool found = false;
+#ifdef _WIN32
+    if (backend == WGPUBackendType_Undefined) found = _gpu_adapter_dx12(&g, &w);
+#endif
+    if (!found && !_gpu_adapter(&g, backend, &w)) {
         wgpuInstanceRelease(g.instance);
         return Err<Gpu, string>(_gpu_fail("no GPU adapter", &w.msg));
     }
-    g.adapter = (WGPUAdapter)w.handle;
 #ifdef __EMSCRIPTEN__
     g.webgl2 = emscripten_run_script_int("globalThis.__gpuWebGL2 && __gpuWebGL2.active ? 1 : 0") != 0;
 #endif

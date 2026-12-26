@@ -5,8 +5,13 @@ All notable changes to this package are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Added
+
+- `gpu_open_on(backend)` opens the GPU on one backend (Vulkan, DirectX 12, Metal, OpenGL).
+
 ### Changed
 
+- On Windows `gpu_open` takes DirectX 12 when a real GPU has it, before Vulkan and OpenGL: it scales a surface smaller than its window. DirectX 12 has no `f16` or subgroups without `dxcompiler.dll` next to the program, so one that computes may want `gpu_open_on(WGPUBackendType_Vulkan)`; `Gpu_vulkan_handles` and `Gpu_texture_from_vulkan` need it.
 - Pipelines and compute kernels release their shader module as soon as they are made, so a program no longer keeps every parsed shader in memory. It takes effect with a wgpu-native whose pipelines do not hold the module either (`eskiu-packages/wgpu-native`): 200 pipelines and 50 kernels with large shaders went from 884 to 243 MB on macOS. `GpuPipeline.module` and `GpuKernel.module` are null after creation.
 - A glTF's animation samplers that read their key times from one accessor share one copy of them.
 

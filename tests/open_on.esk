@@ -1,0 +1,25 @@
+// One backend at a time: the platform's own opens, and one it does not have fails.
+import <io>;
+import <gpu>;
+
+int main() {
+#ifdef __APPLE__
+    WGPUBackendType own = WGPUBackendType_Metal;
+    WGPUBackendType other = WGPUBackendType_D3D12;
+#elif defined(_WIN32)
+    WGPUBackendType own = WGPUBackendType_D3D12;
+    WGPUBackendType other = WGPUBackendType_Metal;
+#else
+    WGPUBackendType own = WGPUBackendType_Vulkan;
+    WGPUBackendType other = WGPUBackendType_D3D12;
+#endif
+    Result<Gpu, string> gpu = gpu_open_on(own);
+    if (!gpu.ok) {
+        printf("own: %s\n", gpu.error);
+        return 1;
+    }
+    gpu.value.release();
+    if (gpu_open_on(other).ok) return 2;
+    println("ok");
+    return 0;
+}

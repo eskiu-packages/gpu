@@ -207,7 +207,19 @@ Opens the high-performance adapter and a device with the adapter's full limits a
 optional feature listed on Gpu that it has. Fails with "no WebGPU instance", "no GPU
 adapter" or "no GPU device" and the driver's message; in a browser also with "no
 WebGPU in this browser". A browser whose WebGPU is missing or gives no adapter gets the
-WebGL2 backend, with Gpu.webgl2 set (docs/web.md).
+WebGL2 backend, with Gpu.webgl2 set (docs/web.md). On Windows it takes DirectX 12 when a
+real GPU has it; gpu_open_on picks another backend.
+
+### gpu_open_on
+
+```eskiu
+Result<Gpu, string> gpu_open_on(WGPUBackendType backend)
+```
+
+gpu_open on one backend: WGPUBackendType_Vulkan, _D3D12, _Metal or _OpenGL; "no GPU
+adapter" when the machine does not have it. A program that computes may want Vulkan on
+Windows, where DirectX 12 has no f16 or subgroups without dxcompiler.dll next to the
+program. A browser ignores it.
 
 ### Gpu_release
 
