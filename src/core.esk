@@ -43,6 +43,8 @@ extern int emscripten_run_script_int(string script);
 
 struct _GpuState {
     String uncaptured;
+    // wgpu's OpenGL backend (Gpu_texture_with)
+    bool gl;
     // the device's pipeline cache (WGPUPipelineCache, Android only: _core/cache.esk)
     *void pipeline_cache;
 }
@@ -310,6 +312,7 @@ Result<Gpu, string> gpu_open() {
         g.subgroup_min = 32;
         g.subgroup_max = 32;
     }
+    g.state.gl = !g.webgl2 && (info.backendType == WGPUBackendType_OpenGL || info.backendType == WGPUBackendType_OpenGLES);
     wgpuAdapterInfoFreeMembers(info);
     WGPUDeviceDescriptor dd = WGPUDeviceDescriptor{label: gpu_str("eskiu"), requiredFeatureCount: nfeatures,
         requiredFeatures: &features[0], requiredLimits: &limits,

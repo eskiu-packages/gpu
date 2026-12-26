@@ -12,6 +12,7 @@ All notable changes to this package are documented in this file. The format is b
 
 ### Fixed
 
+- On wgpu's OpenGL backend, a texture made with `array: true` and one layer reads as an array. A shader got nothing from it, and a scene with one shadow map was drawn all in shadow.
 - A `.vrx` mesh with indices but no vertices is skipped; the loader read past its (empty) positions.
 
 ## [0.8.1] - 2026-12-23

@@ -38,6 +38,9 @@ Result<GpuTexture, string> Gpu_texture_with(*Gpu self, *GpuTextureDesc d) {
     if (d.cube && (layers % 6 != 0 || d.width != d.height)) {
         return Err<GpuTexture, string>(_gpu_fail("texture: a cube needs square faces and 6 layers (or a multiple of 6)", null));
     }
+    // On OpenGL wgpu makes a one-layer array a plain 2D texture, which an array binding cannot
+    // read: a second layer, unused, keeps it an array.
+    if (d.array && !d.cube && layers == 1 && self.state.gl) layers = 2;
     string missing = _gpu_format_missing(self, format);
     if (missing != null) return Err<GpuTexture, string>(_gpu_fail(missing, null));
     uint32 mips = d.mipmaps ? gpu_mip_count(d.width, d.height) : (d.mips != 0 ? d.mips : (uint32)1);
