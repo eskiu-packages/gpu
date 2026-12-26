@@ -5,6 +5,8 @@ All notable changes to this package are documented in this file. The format is b
 
 ## [Unreleased]
 
+## [0.8.2] - 2026-12-25
+
 ### Added
 
 - `gpu_open_on(backend)` opens the GPU on one backend (Vulkan, DirectX 12, Metal, OpenGL).
@@ -12,7 +14,7 @@ All notable changes to this package are documented in this file. The format is b
 ### Changed
 
 - On Windows `gpu_open` takes DirectX 12 when a real GPU has it, before Vulkan and OpenGL: it scales a surface smaller than its window. DirectX 12 has no `f16` or subgroups without `dxcompiler.dll` next to the program, so one that computes may want `gpu_open_on(WGPUBackendType_Vulkan)`; `Gpu_vulkan_handles` and `Gpu_texture_from_vulkan` need it.
-- Pipelines and compute kernels release their shader module as soon as they are made, so a program no longer keeps every parsed shader in memory. It takes effect with a wgpu-native whose pipelines do not hold the module either (`eskiu-packages/wgpu-native`): 200 pipelines and 50 kernels with large shaders went from 884 to 243 MB on macOS. `GpuPipeline.module` and `GpuKernel.module` are null after creation.
+- Pipelines and compute kernels release their shader module as soon as they are made, so a program no longer keeps every parsed shader in memory. It takes effect on Android, whose wgpu-native (`eskiu-packages/wgpu-native`, v29.0.1.1-eskiu.2) no longer holds the module in the pipeline either: 200 pipelines and 50 kernels with large shaders went from 884 to 243 MB (measured on macOS with that build). `GpuPipeline.module` and `GpuKernel.module` are null after creation.
 - A glTF's animation samplers that read their key times from one accessor share one copy of them.
 
 ### Fixed
@@ -20,7 +22,7 @@ All notable changes to this package are documented in this file. The format is b
 - On wgpu's OpenGL backend, a texture made with `array: true` and one layer reads as an array. A shader got nothing from it, and a scene with one shadow map was drawn all in shadow.
 - A `.vrx` mesh with indices but no vertices is skipped; the loader read past its (empty) positions.
 
-## [0.8.1] - 2026-12-23
+## [0.8.1]
 
 ### Added
 
@@ -152,7 +154,7 @@ All notable changes to this package are documented in this file. The format is b
 - Mouse positions and motion in `WindowEvent` are pixels of the drawable, as documented, on a
   high-density display too (they were SDL's points).
 
-## [0.5.0] - 2026-11-07
+## [0.5.0]
 
 ### Added
 
