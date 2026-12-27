@@ -49,7 +49,7 @@ roughness and alpha cutoff factors and each texture's offset, rotation and scale
 pointers are skipped. `GpuModel_update` writes a material again when an animation changed it
 (`Gltf.material_version`). The renderer shades with glTF's
 metallic-roughness model under one directional light (`model.light`) and a hemisphere
-ambient term. [`examples/model.esk`](examples/model.esk) is a viewer for glTF and OBJ files: drag to orbit, scroll
+ambient term. [`examples/model.esk`](../examples/model.esk) is a viewer for glTF and OBJ files: drag to orbit, scroll
 to zoom, space pauses the animation.
 
 OBJ files load into the same `Gltf` (`obj_load`, or `model_load` for either kind). Each

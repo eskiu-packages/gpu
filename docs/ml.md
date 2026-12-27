@@ -33,7 +33,7 @@ API reference: [`<gpu/nn>`](api.md#gpunn), [`<gpu/train>`](api.md#gputrain), [`<
 
 ## Training
 
-[`examples/mnist.esk`](examples/mnist.esk) trains a two-layer network on MNIST with
+[`examples/mnist.esk`](../examples/mnist.esk) trains a two-layer network on MNIST with
 `<gpu/train>` (97% test accuracy in three epochs, about 0.4 s per epoch) and saves the
 weights as safetensors, which PyTorch loads with the same accuracy:
 

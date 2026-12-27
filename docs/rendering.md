@@ -358,10 +358,10 @@ buffer of a skin's joint matrices (`array<mat4x4<f32>>`, joint j at byte j * 64)
 `joints.update(&gltf)` refreshes them from the current pose (after `gltf.animate`). Bind
 `joints.buffer` like any buffer.
 
-[`tests/render_api.esk`](tests/render_api.esk) draws each of these into a small image and
-compares it with `tests/data/render_*.rgba`; [`tests/render_targets.esk`](tests/render_targets.esk)
+[`tests/render_api.esk`](../tests/render_api.esk) draws each of these into a small image and
+compares it with `tests/data/render_*.rgba`; [`tests/render_targets.esk`](../tests/render_targets.esk)
 covers several targets, layers, cube maps, mip levels and shadow maps, and
-[`tests/texture_formats.esk`](tests/texture_formats.esk) KTX2, compressed formats and `.hdr`
+[`tests/texture_formats.esk`](../tests/texture_formats.esk) KTX2, compressed formats and `.hdr`
 files, from fixtures it writes itself.
 
 **Upgrading from 0.3.** The bind group that `pipe.bind()`, `bind_texture()` and
