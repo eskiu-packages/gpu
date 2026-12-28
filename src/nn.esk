@@ -72,6 +72,8 @@ struct NnProgram {
     float eps;
     float rope_base;
     bool rope_neox;
+    // the first error of a recorded operation, which run() returns
+    String err;
 }
 
 // An f32 tensor of count values in a storage buffer, zeroed (with 16 bytes of padding at
@@ -255,10 +257,7 @@ _NnPipe* _nn_pipe(*NnProgram self, string key, string wgsl) {
         _gpu_counts.compute_pipelines++;
     }
     string err = _gpu_pop(g, key);
-    if (err != null) {
-        print_err("nn: ");
-        println_err(err);
-    }
+    if (err != null && self.err.len == 0) String_append(&self.err, err);
     List_push(&self.pipes, p);
     return &self.pipes.data[self.pipes.size - 1];
 }
@@ -271,7 +270,12 @@ void _nn_record(*NnProgram self, string key, string wgsl, *uint32 params, int np
     *Gpu g = &self.gpu;
     uint32[16] pv;
     for (i in 0..nparams) pv[i] = params[i];
-    GpuBuffer pb = Gpu_buffer(g, 64, WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst).value;
+    Result<GpuBuffer, string> made = Gpu_buffer(g, 64, WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst);
+    if (!made.ok) {
+        if (self.err.len == 0) String_append(&self.err, made.error);
+        return;
+    }
+    GpuBuffer pb = made.value;
     GpuBuffer_write(&pb, 0, &pv[0], 64);
     List_push(&self.params, pb);
     WGPUBindGroupEntry[10] e;
@@ -283,16 +287,17 @@ void _nn_record(*NnProgram self, string key, string wgsl, *uint32 params, int np
     WGPUBindGroup group = wgpuDeviceCreateBindGroup(g.device, &bd);
     if (group != null) _gpu_count_group(1);
     string err = _gpu_pop(g, key);
-    if (err != null) {
-        print_err("nn: ");
-        println_err(err);
-    }
+    if (err != null && self.err.len == 0) String_append(&self.err, err);
     List_push(&self.ops, _NnOp{pipe.pipeline, group, x, y, z});
 }
 
-// Runs every recorded dispatch in order, as one compute pass.
+// Runs every recorded dispatch in order, as one compute pass. Fails, running nothing, with
+// the first error of the operations recorded (a shape that does not fit, a buffer too
+// large) or of the pass.
 Result<int, string> NnProgram_run(*NnProgram self) {
     *Gpu g = &self.gpu;
+    if (self.err.len > 0) return Err<int, string>(_gpu_fail("nn", &self.err));
+    _gpu_push(g);
     WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(g.device, null);
     WGPUComputePassEncoder pass = wgpuCommandEncoderBeginComputePass(enc, null);
     for (i in 0..self.ops.size) {
@@ -302,11 +307,9 @@ Result<int, string> NnProgram_run(*NnProgram self) {
         wgpuComputePassEncoderDispatchWorkgroups(pass, op.x, op.y, op.z);
     }
     wgpuComputePassEncoderEnd(pass);
-    WGPUCommandBuffer cmd = wgpuCommandEncoderFinish(enc, null);
-    wgpuQueueSubmit(g.queue, 1, &cmd);
-    wgpuCommandBufferRelease(cmd);
     wgpuComputePassEncoderRelease(pass);
-    wgpuCommandEncoderRelease(enc);
+    string err = _gpu_finish(g, enc, "nn");
+    if (err != null) return Err<int, string>(err);
     return Ok<int, string>(0);
 }
 
@@ -333,6 +336,7 @@ void NnProgram_release(*NnProgram self) {
     List_free(&self.ops);
     List_free(&self.pipes);
     List_free(&self.params);
+    String_free(&self.err);
 }
 
 // ── Kernels ──────────────────────────────────────────────────────────────────
