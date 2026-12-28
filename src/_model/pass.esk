@@ -1,0 +1,149 @@
+// _model/pass.esk: drawing the model and its shadows (part of model.esk, which imports it in order after the ones before it)
+
+// What the last draw of a pass left set, so the next one sets only what differs.
+struct _GpuModelLast {
+    int prim;
+    int pipeline;
+}
+
+// The bind groups of every draw, for the drawing pipelines and (when shadows are on) the
+// shadow pipeline. A group is kept until the environment or the shadow map it names
+// changes; the pass releases a replaced one when it ends.
+WGPUBindGroup _gpu_model_group(*GpuModel self, *GpuPass pass, _GpuDraw* d, bool shadow) {
+    *WGPUBindGroup slot = shadow ? &d.shadow_group : &d.group;
+    if (*slot != null) return *slot;
+    _GpuPrim* pr = &self.prims.data[d.prim];
+    GpuBuffer* joints = &self._skins.data[d.joints].joints;
+    GpuBuffer* weights = d.targets > 0 ? &d.weights : &self._no_morph;
+    WGPUBindGroupEntry[22] e;
+    int n = 0;
+    e[n++] = WGPUBindGroupEntry{binding: 0, buffer: self.frame.handle, size: self.frame.size};
+    e[n++] = WGPUBindGroupEntry{binding: 1, buffer: d.uniforms.handle, size: d.uniforms.size};
+    e[n++] = WGPUBindGroupEntry{binding: 3, buffer: joints.handle, size: joints.size};
+    if (self.gpu.webgl2) {
+        e[n++] = WGPUBindGroupEntry{binding: 14, textureView: d.targets > 0 ? pr.morph_tex.view : self._no_morph_tex.view};
+    } else {
+        GpuBuffer* morph = d.targets > 0 ? &pr.morph : &self._no_morph;
+        e[n++] = WGPUBindGroupEntry{binding: 14, buffer: morph.handle, size: morph.size};
+    }
+    e[n++] = WGPUBindGroupEntry{binding: 15, buffer: weights.handle, size: weights.size};
+    if (!shadow) {
+        _GpuMat* mat = &self.materials.data[d.material];
+        e[n++] = WGPUBindGroupEntry{binding: 2, buffer: mat.uniforms.handle, size: mat.uniforms.size};
+        for (k in 0..5) {
+            e[n++] = WGPUBindGroupEntry{binding: (uint32)(4 + k * 2), textureView: self.textures.data[mat.tex[k]].view};
+            e[n++] = WGPUBindGroupEntry{binding: (uint32)(5 + k * 2), sampler: self.samplers.data[mat.samp[k]].handle};
+        }
+        bool lit = self.ibl != null;
+        e[n++] = WGPUBindGroupEntry{binding: 16, textureView: lit ? self.ibl.irradiance.view : self._no_cube.view};
+        e[n++] = WGPUBindGroupEntry{binding: 17, textureView: lit ? self.ibl.specular.view : self._no_cube.view};
+        e[n++] = WGPUBindGroupEntry{binding: 18, textureView: lit ? self.ibl.brdf.view : self.textures.data[1].view};
+        e[n++] = WGPUBindGroupEntry{binding: 19, sampler: lit ? self.ibl.sampler.handle : self.samplers.data[0].handle};
+        e[n++] = WGPUBindGroupEntry{binding: 20, textureView: self.shadows ? self.shadow_map.view : self._no_shadow.view};
+        e[n++] = WGPUBindGroupEntry{binding: 21, sampler: self.shadow_sampler.handle};
+    }
+    WGPUBindGroupDescriptor bd = WGPUBindGroupDescriptor{layout: shadow ? self._shadow_layout.handle : self._layout.handle,
+        entryCount: (uint64)n, entries: &e[0]};
+    *slot = wgpuDeviceCreateBindGroup(self.gpu.device, &bd);
+    if (*slot != null) _gpu_count_group(1);
+    return *slot;
+}
+
+// Gives the drawing groups to pass when the environment or the shadow map is another one.
+void _gpu_model_refresh(*GpuModel self, *GpuPass pass) {
+    WGPUTextureView ibl = self.ibl != null ? self.ibl.specular.view : null;
+    WGPUTextureView shadow = self.shadows ? self.shadow_map.view : null;
+    if (ibl == self._bound_ibl && shadow == self._bound_shadow) return;
+    self._bound_ibl = ibl;
+    self._bound_shadow = shadow;
+    for (i in 0..self.draws.size) {
+        _GpuDraw* d = &self.draws.data[i];
+        if (d.group != null) List_push(&pass.groups, d.group);
+        d.group = null;
+    }
+}
+
+void _gpu_model_one(*GpuModel self, *GpuPass pass, _GpuDraw* d, bool shadow, _GpuModelLast* last) {
+    int which = shadow ? 8 : (d.mirrored ? d.pipeline + 4 : d.pipeline);
+    if (which >= 4 && which < 8 && self.pipelines.data[which].handle == null) which = d.pipeline;
+    if (which != last.pipeline) {
+        wgpuRenderPassEncoderSetPipeline(pass.pass, shadow ? self.shadow_pipeline.handle : self.pipelines.data[which].handle);
+        last.pipeline = which;
+    }
+    wgpuRenderPassEncoderSetBindGroup(pass.pass, 0, _gpu_model_group(self, pass, d, shadow), 0, null);
+    _GpuPrim* pr = &self.prims.data[d.prim];
+    if (d.prim != last.prim) {
+        wgpuRenderPassEncoderSetVertexBuffer(pass.pass, 0, pr.vertices.handle, 0, pr.vertices.size);
+        wgpuRenderPassEncoderSetIndexBuffer(pass.pass, pr.indices.handle, WGPUIndexFormat_Uint32, 0, pr.indices.size);
+        last.prim = d.prim;
+    }
+    wgpuRenderPassEncoderDrawIndexed(pass.pass, pr.index_count, 1, 0, 0, 0);
+}
+
+void _gpu_model_shadow_draws(*GpuModel self, *GpuPass pass) {
+    _GpuModelLast last = _GpuModelLast{-1, -1};
+    for (i in 0..self.draws.size) {
+        _GpuDraw* d = &self.draws.data[i];
+        if (self.materials.data[d.material].blend || !self.shown[d.node]) continue;
+        _gpu_model_one(self, pass, d, true, &last);
+    }
+}
+
+// From back to front; parts at one depth stay in the file's order.
+int _gpu_model_depth_cmp(*_GpuDepthKey a, *_GpuDepthKey b) {
+    if (a.depth != b.depth) return a.depth < b.depth ? -1 : 1;
+    return a.draw - b.draw;
+}
+
+// Draws the model into pass (which needs a depth texture) as seen by camera:
+// opaque and masked parts first, then blended parts from back to front.
+void GpuModel_draw(*GpuModel self, *GpuPass pass, *GpuCamera camera) {
+    Mat4 vp = camera.proj * camera.view;
+    Vec3 dir = self.light.direction.normalize();
+    float[56] f;
+    for (k in 0..16) f[k] = vp.m[k];
+    f[16] = camera.eye.x;
+    f[17] = camera.eye.y;
+    f[18] = camera.eye.z;
+    f[19] = self.exposure;
+    f[20] = dir.x;
+    f[21] = dir.y;
+    f[22] = dir.z;
+    f[23] = self.light.intensity;
+    f[24] = self.light.color.x;
+    f[25] = self.light.color.y;
+    f[26] = self.light.color.z;
+    // A float target keeps the light past 1.
+    bool whole = self.tone == GPU_TONE_NONE && !self.encode_srgb && !_gpu_is_srgb(self._options.format);
+    f[27] = whole ? 3.0 : (float)(int)self.tone;
+    f[28] = self.light.ambient.x;
+    f[29] = self.light.ambient.y;
+    f[30] = self.light.ambient.z;
+    f[31] = self.encode_srgb ? 1.0 : 0.0;
+    if (self.shadows) {
+        for (k in 0..16) f[32 + k] = self.light_view_proj.m[k];
+        for (k in 0..4) f[48 + k] = self._shadow_params[k];
+    }
+    if (self.ibl != null) {
+        f[52] = 1.0;
+        f[53] = self.ibl.intensity;
+        f[54] = GpuIbl_max_lod(self.ibl);
+    }
+    self.frame.write(0, &f, sizeof(f));
+    _gpu_model_refresh(self, pass);
+    _GpuModelLast last = _GpuModelLast{-1, -1};
+    List<_GpuDepthKey> blended;
+    defer List_free(&blended);
+    for (i in 0..self.draws.size) {
+        _GpuDraw* d = &self.draws.data[i];
+        if (!self.shown[d.node]) continue;
+        if (self.materials.data[d.material].blend) {
+            Vec3 c = (self.transform * self.world[d.node]).point(Vec3{0.0, 0.0, 0.0});
+            List_push(&blended, _GpuDepthKey{(camera.view.point(c)).z, i});
+            continue;
+        }
+        _gpu_model_one(self, pass, d, false, &last);
+    }
+    sort<_GpuDepthKey>(blended.data, blended.size, _gpu_model_depth_cmp);
+    for (i in 0..blended.size) _gpu_model_one(self, pass, &self.draws.data[blended.data[i].draw], false, &last);
+}

@@ -40,6 +40,7 @@ import <gpu/obj>;
 import <gpu/vrx>;
 import <gpu/image>;
 import <gpu/ibl>;
+import <sort>;
 
 // A camera: view and proj are the view and projection matrices (WebGPU clip space) and eye
 // is the camera's position in world space, which the specular shading needs. gpu_camera
@@ -64,13 +65,32 @@ struct _GpuDraw {
     int mesh;
     int prim;
     int material;
+    // 0 to 3 by the material, 4 more when the node is mirrored
     int pipeline;
+    bool mirrored;
     GpuBuffer uniforms;
-    GpuBuffer joints;
+    // what uniforms holds, so an unchanged node is not sent again
+    float[36] sent;
+    bool has_sent;
+    int joints;
     bool skinned;
-    float depth;
     GpuBuffer weights;
     int targets;
+    // the bind groups of the drawing and shadow pipelines, made at the first draw
+    WGPUBindGroup group;
+    WGPUBindGroup shadow_group;
+}
+
+// The joint matrices of a skin, shared by the primitives it moves; skin -1 is the identity
+// that primitives without a skin bind.
+struct _GpuSkin {
+    int skin;
+    GpuBuffer joints;
+}
+
+struct _GpuDepthKey {
+    float depth;
+    int draw;
 }
 
 struct _GpuPrim {
@@ -98,6 +118,26 @@ struct _GpuTexKey {
     int slot;
 }
 
+// How a model's lit colors reach the target. GPU_TONE_NONE cuts them at 1, or keeps them
+// whole in a float target (RGBA16Float) for a tone mapping pass of your own.
+// GPU_TONE_NEUTRAL is Khronos's PBR Neutral, which leaves colors under 0.8 as they are;
+// GPU_TONE_ACES is the filmic curve fitted by Narkowicz.
+enum GpuTone {
+    GPU_TONE_NONE,
+    GPU_TONE_NEUTRAL,
+    GPU_TONE_ACES
+}
+
+// What Gpu_model_with draws into; the zero of each is what Gpu_model uses:
+// - format: the color target's format.
+// - depth_format: the depth texture's (Depth24Plus).
+// - samples: 4 for a multisampled target and depth texture (Gpu_target_msaa), 1 otherwise.
+struct GpuModelOptions {
+    WGPUTextureFormat format;
+    WGPUTextureFormat depth_format;
+    uint32 samples;
+}
+
 // A glTF model on the GPU, made by Gpu_model. data is the Gltf it draws (not owned). light
 // is the directional light and ambient term; transform is the model matrix update() was
 // last given. encode_srgb says the shader writes sRGB values itself because the target
@@ -106,6 +146,8 @@ struct _GpuTexKey {
 // with light_view_proj the light's matrix of the last render_shadows. world holds each
 // node's world matrix from the last update(). The other fields are the model's pipelines,
 // textures, samplers, buffers and draw list.
+// exposure multiplies the lit color (1 at the start) and tone says how colors past 1 are
+// brought into the screen's range (GpuTone); neither touches unlit materials.
 struct GpuModel {
     Gpu gpu;
     *Gltf data;
@@ -124,6 +166,8 @@ struct GpuModel {
     int material_version;
     Mat4 transform;
     bool encode_srgb;
+    float exposure;
+    GpuTone tone;
     *GpuIbl ibl;
     bool shadows;
     GpuShadowOptions shadow;
@@ -136,6 +180,14 @@ struct GpuModel {
     float[4] _shadow_params;
     GpuTexture _no_cube;
     GpuTexture _no_shadow;
+    GpuModelOptions _options;
+    GpuBindLayout _layout;
+    GpuBindLayout _shadow_layout;
+    List<_GpuSkin> _skins;
+    *bool _in_scene;
+    // the views the draws' bind groups were made with
+    WGPUTextureView _bound_ibl;
+    WGPUTextureView _bound_shadow;
 }
 
 // Shadows from GpuModel.light (GpuModel_enable_shadows). Each 0 picks the
@@ -167,217 +219,7 @@ const int _GM_GL_JOINTS = 256;
 const int _GM_GL_TARGETS = 256;
 const uint32 _GM_GL_MORPH_WIDTH = 1024;
 
-// The storage joints are four vec4 columns per matrix: some Adreno Vulkan drivers misread
-// array<mat4x4<f32>> in a storage buffer.
-string _gpu_model_storage =
-    "@group(0) @binding(3) var<storage, read> joints: array<vec4<f32>>;\n"
-    "fn joint_at(i: u32) -> mat4x4<f32> { let b = i * 4u;\n"
-    "    return mat4x4<f32>(joints[b], joints[b + 1u], joints[b + 2u], joints[b + 3u]); }\n"
-    "@group(0) @binding(14) var<storage, read> morph: array<vec4<f32>>;\n"
-    "@group(0) @binding(15) var<storage, read> morph_w: array<f32>;\n"
-    "fn morph_at(i: u32) -> vec4<f32> { return morph[i]; }\n"
-    "fn morph_weight(t: u32) -> f32 { return morph_w[t]; }\n";
-
-string _gpu_model_uniform =
-    "@group(0) @binding(3) var<uniform> joints: array<mat4x4<f32>, 256>;\n"
-    "@group(0) @binding(14) var morph: texture_2d<f32>;\n"
-    "@group(0) @binding(15) var<uniform> morph_w: array<vec4<f32>, 64>;\n"
-    "fn morph_at(i: u32) -> vec4<f32> { return textureLoad(morph, vec2<i32>(i32(i % 1024u), i32(i / 1024u)), 0); }\n"
-    "fn morph_weight(t: u32) -> f32 { return morph_w[t / 4u][t % 4u]; }\n"
-    "fn joint_at(i: u32) -> mat4x4<f32> { return joints[i]; }\n";
-
-string _gpu_model_shader =
-    "struct Frame { view_proj: mat4x4<f32>, eye: vec4<f32>, light_dir: vec4<f32>, light_color: vec4<f32>, ambient: vec4<f32>,\n"
-    "    light_vp: mat4x4<f32>, shadow: vec4<f32>, ibl: vec4<f32> };\n"
-    "struct Draw { model: mat4x4<f32>, normal: mat4x4<f32>, flags: vec4<f32> };\n"
-    "struct Material { base: vec4<f32>, emissive: vec4<f32>, params: vec4<f32>, tc: vec4<f32>, misc: vec4<f32>,\n"
-    "    tf: array<vec4<f32>, 10> };\n"
-    "@group(0) @binding(0) var<uniform> frame: Frame;\n"
-    "@group(0) @binding(1) var<uniform> draw: Draw;\n"
-    "@group(0) @binding(2) var<uniform> mat: Material;\n"
-    "@group(0) @binding(4) var base_tex: texture_2d<f32>;\n"
-    "@group(0) @binding(5) var base_samp: sampler;\n"
-    "@group(0) @binding(6) var mr_tex: texture_2d<f32>;\n"
-    "@group(0) @binding(7) var mr_samp: sampler;\n"
-    "@group(0) @binding(8) var normal_tex: texture_2d<f32>;\n"
-    "@group(0) @binding(9) var normal_samp: sampler;\n"
-    "@group(0) @binding(10) var occ_tex: texture_2d<f32>;\n"
-    "@group(0) @binding(11) var occ_samp: sampler;\n"
-    "@group(0) @binding(12) var em_tex: texture_2d<f32>;\n"
-    "@group(0) @binding(13) var em_samp: sampler;\n"
-    "@group(0) @binding(16) var irr_tex: texture_cube<f32>;\n"
-    "@group(0) @binding(17) var spec_tex: texture_cube<f32>;\n"
-    "@group(0) @binding(18) var brdf_tex: texture_2d<f32>;\n"
-    "@group(0) @binding(19) var ibl_samp: sampler;\n"
-    "@group(0) @binding(20) var shadow_map: texture_depth_2d;\n"
-    "@group(0) @binding(21) var shadow_samp: sampler_comparison;\n"
-    "struct In { @location(0) pos: vec3<f32>, @location(1) normal: vec3<f32>, @location(2) uv0: vec2<f32>,\n"
-    "    @location(3) uv1: vec2<f32>, @location(4) tangent: vec4<f32>, @location(5) color: vec4<f32>,\n"
-    "    @location(6) joint: vec4<f32>, @location(7) weight: vec4<f32>, @builtin(vertex_index) vi: u32 };\n"
-    "struct V { @builtin(position) clip: vec4<f32>, @location(0) world: vec3<f32>, @location(1) normal: vec3<f32>,\n"
-    "    @location(2) uv0: vec2<f32>, @location(3) uv1: vec2<f32>, @location(4) tangent: vec4<f32>, @location(5) color: vec4<f32> };\n"
-    "struct Shape { pos: vec3<f32>, normal: vec3<f32>, tangent: vec3<f32>, skin: mat4x4<f32> };\n"
-    "fn shape(v: In) -> Shape {\n"
-    "    var s: Shape;\n"
-    "    s.pos = v.pos;\n"
-    "    s.normal = v.normal;\n"
-    "    s.tangent = v.tangent.xyz;\n"
-    "    let nt = u32(draw.flags.y);\n"
-    "    let vc = u32(draw.flags.z);\n"
-    "    for (var t = 0u; t < nt; t++) {\n"
-    "        let w = morph_weight(t);\n"
-    "        if (w != 0.0) {\n"
-    "            let at = (t * vc + v.vi) * 3u;\n"
-    "            s.pos += morph_at(at).xyz * w;\n"
-    "            s.normal += morph_at(at + 1u).xyz * w;\n"
-    "            s.tangent += morph_at(at + 2u).xyz * w;\n"
-    "        }\n"
-    "    }\n"
-    "    s.skin = mat4x4<f32>(vec4(1.0, 0.0, 0.0, 0.0), vec4(0.0, 1.0, 0.0, 0.0), vec4(0.0, 0.0, 1.0, 0.0), vec4(0.0, 0.0, 0.0, 1.0));\n"
-    "    if (draw.flags.x > 0.5) {\n"
-    "        s.skin = joint_at(u32(v.joint.x)) * v.weight.x + joint_at(u32(v.joint.y)) * v.weight.y\n"
-    "             + joint_at(u32(v.joint.z)) * v.weight.z + joint_at(u32(v.joint.w)) * v.weight.w;\n"
-    "    }\n"
-    "    return s;\n"
-    "}\n"
-    "@vertex fn vs_shadow(v: In) -> @builtin(position) vec4<f32> {\n"
-    "    let s = shape(v);\n"
-    "    return frame.light_vp * (draw.model * (s.skin * vec4(s.pos, 1.0)));\n"
-    "}\n"
-    "@vertex fn vs(v: In) -> V {\n"
-    "    let s = shape(v);\n"
-    "    let skin = s.skin;\n"
-    "    let local = skin * vec4(s.pos, 1.0);\n"
-    "    let world = draw.model * local;\n"
-    "    var out: V;\n"
-    "    out.clip = frame.view_proj * world;\n"
-    "    out.world = world.xyz;\n"
-    "    let nm = mat3x3<f32>(draw.normal[0].xyz, draw.normal[1].xyz, draw.normal[2].xyz);\n"
-    "    let sm = mat3x3<f32>(skin[0].xyz, skin[1].xyz, skin[2].xyz);\n"
-    "    out.normal = nm * (sm * s.normal);\n"
-    "    let mm = mat3x3<f32>(draw.model[0].xyz, draw.model[1].xyz, draw.model[2].xyz);\n"
-    "    out.tangent = vec4(mm * (sm * s.tangent), v.tangent.w);\n"
-    "    out.uv0 = v.uv0;\n"
-    "    out.uv1 = v.uv1;\n"
-    "    out.color = v.color;\n"
-    "    return out;\n"
-    "}\n"
-    "const PI = 3.14159265;\n"
-    "fn pick(v: V, which: f32) -> vec2<f32> { return select(v.uv0, v.uv1, which > 0.5); }\n"
-    "fn tuv(v: V, which: f32, k: u32) -> vec2<f32> {\n"
-    "    let uv = pick(v, which);\n"
-    "    let m = mat.tf[k * 2u];\n"
-    "    let o = mat.tf[k * 2u + 1u];\n"
-    "    return vec2(m.x * uv.x + m.y * uv.y + o.x, m.z * uv.x + m.w * uv.y + o.y);\n"
-    "}\n"
-    "fn to_srgb(c: vec3<f32>) -> vec3<f32> {\n"
-    "    let lo = c * 12.92;\n"
-    "    let hi = 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055;\n"
-    "    return select(hi, lo, c <= vec3(0.0031308));\n"
-    "}\n"
-    "fn shadow_at(world: vec3<f32>, n: vec3<f32>) -> f32 {\n"
-    "    if (frame.shadow.x < 0.5) { return 1.0; }\n"
-    "    let p = frame.light_vp * vec4(world + n * frame.shadow.z, 1.0);\n"
-    "    let c = p.xyz / p.w;\n"
-    "    let uv = vec2(c.x * 0.5 + 0.5, 0.5 - c.y * 0.5);\n"
-    "    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || c.z > 1.0) { return 1.0; }\n"
-    "    let d = c.z - frame.shadow.y;\n"
-    "    var lit = 0.0;\n"
-    "    for (var y = -1; y <= 1; y++) {\n"
-    "        for (var x = -1; x <= 1; x++) {\n"
-    "            lit += textureSampleCompareLevel(shadow_map, shadow_samp, uv + vec2(f32(x), f32(y)) * frame.shadow.w, d);\n"
-    "        }\n"
-    "    }\n"
-    "    return lit / 9.0;\n"
-    "}\n"
-    "@fragment fn fs(v: V, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {\n"
-    "    let base_s = textureSample(base_tex, base_samp, tuv(v, mat.tc.x, 0u));\n"
-    "    let mr_s = textureSample(mr_tex, mr_samp, tuv(v, mat.tc.y, 1u));\n"
-    "    let n_s = textureSample(normal_tex, normal_samp, tuv(v, mat.tc.z, 2u)).xyz;\n"
-    "    let occ_s = textureSample(occ_tex, occ_samp, tuv(v, mat.tc.w, 3u)).r;\n"
-    "    let em_s = textureSample(em_tex, em_samp, tuv(v, mat.misc.z, 4u)).rgb;\n"
-    "    let uv = tuv(v, mat.tc.z, 2u);\n"
-    "    let dp1 = dpdx(v.world);\n"
-    "    let dp2 = dpdy(v.world);\n"
-    "    let duv1 = dpdx(uv);\n"
-    "    let duv2 = dpdy(uv);\n"
-    "    var n = normalize(v.normal);\n"
-    "    if (!front) { n = -n; }\n"
-    "    let geo_n = n;\n"
-    "    let dp2perp = cross(dp2, n);\n"
-    "    let dp1perp = cross(n, dp1);\n"
-    "    var t = dp2perp * duv1.x + dp1perp * duv2.x;\n"
-    "    var b = dp2perp * duv1.y + dp1perp * duv2.y;\n"
-    "    let inv = inverseSqrt(max(max(dot(t, t), dot(b, b)), 1e-20));\n"
-    "    t = t * inv;\n"
-    "    b = b * inv;\n"
-    "    if (abs(v.tangent.w) > 0.5) {\n"
-    "        t = normalize(v.tangent.xyz - n * dot(n, v.tangent.xyz));\n"
-    "        b = cross(n, t) * v.tangent.w;\n"
-    "    }\n"
-    "    var base = mat.base * v.color * base_s;\n"
-    "    if (mat.misc.x > 0.5 && mat.misc.x < 1.5 && base.a < mat.emissive.w) { discard; }\n"
-    "    if (mat.misc.y > 0.5) {\n"
-    "        let c = select(base.rgb, to_srgb(base.rgb), frame.ambient.w > 0.5);\n"
-    "        return vec4(c, select(1.0, base.a, mat.misc.x > 1.5));\n"
-    "    }\n"
-    "    if (mat.params.z > 0.0) {\n"
-    "        let tn = (n_s * 2.0 - 1.0) * vec3(mat.params.z, mat.params.z, 1.0);\n"
-    "        n = normalize(t * tn.x + b * tn.y + n * tn.z);\n"
-    "    }\n"
-    "    let metallic = clamp(mat.params.x * mr_s.b, 0.0, 1.0);\n"
-    "    let rough = clamp(mat.params.y * mr_s.g, 0.04, 1.0);\n"
-    "    let a = rough * rough;\n"
-    "    let view = normalize(frame.eye.xyz - v.world);\n"
-    "    let l = normalize(-frame.light_dir.xyz);\n"
-    "    let h = normalize(view + l);\n"
-    "    let nl = max(dot(n, l), 0.0);\n"
-    "    let nv = max(dot(n, view), 1e-4);\n"
-    "    let nh = max(dot(n, h), 0.0);\n"
-    "    let vh = max(dot(view, h), 0.0);\n"
-    "    let f0 = mix(vec3(0.04), base.rgb, metallic);\n"
-    "    let f = f0 + (1.0 - f0) * pow(1.0 - vh, 5.0);\n"
-    "    let a2 = a * a;\n"
-    "    let dn = nh * nh * (a2 - 1.0) + 1.0;\n"
-    "    let d = a2 / (PI * dn * dn);\n"
-    "    let gv = nl * sqrt(nv * nv * (1.0 - a2) + a2);\n"
-    "    let gl = nv * sqrt(nl * nl * (1.0 - a2) + a2);\n"
-    "    let vis = 0.5 / max(gv + gl, 1e-5);\n"
-    "    let spec = f * d * vis;\n"
-    "    let diffuse = (1.0 - f) * (1.0 - metallic) * base.rgb / PI;\n"
-    "    let radiance = frame.light_color.rgb * frame.light_dir.w;\n"
-    "    var color = (diffuse + spec) * radiance * nl;\n"
-    "    if (frame.shadow.x > 0.5) { color = color * shadow_at(v.world, geo_n); }\n"
-    "    let sky = mix(frame.ambient.rgb / 3.0, frame.ambient.rgb, n.y * 0.5 + 0.5);\n"
-    "    let fa = f0 + (max(vec3(1.0 - rough), f0) - f0) * pow(1.0 - nv, 5.0);\n"
-    "    let occ = 1.0 + mat.params.w * (occ_s - 1.0);\n"
-    "    if (frame.ibl.x > 0.5) {\n"
-    "        let irr = textureSampleLevel(irr_tex, ibl_samp, n, 0.0).rgb;\n"
-    "        let pre = textureSampleLevel(spec_tex, ibl_samp, reflect(-view, n), rough * frame.ibl.z).rgb;\n"
-    "        let ab = textureSampleLevel(brdf_tex, ibl_samp, vec2(nv, rough), 0.0).rg;\n"
-    "        color = color + (irr * base.rgb * (1.0 - metallic) * (1.0 - fa) + pre * (f0 * ab.x + ab.y)) * occ * frame.ibl.y;\n"
-    "    } else {\n"
-    "        color = color + (base.rgb * (1.0 - metallic) * (1.0 - fa) + fa * 0.5) * sky * occ;\n"
-    "    }\n"
-    "    color = color + em_s * mat.emissive.rgb;\n"
-    "    color = color / (1.0 + max(max(color.r, color.g), color.b) * 0.0) ;\n"
-    "    color = clamp(color, vec3(0.0), vec3(1.0));\n"
-    "    let outc = select(color, to_srgb(color), frame.ambient.w > 0.5);\n"
-    "    return vec4(outc, select(1.0, base.a, mat.misc.x > 1.5));\n"
-    "}\n";
-
-String _gpu_model_src;
-String _gpu_model_src_gl;
-
-// The model shader for g's backend.
-string _gpu_model_wgsl(*Gpu g) {
-    String* s = g.webgl2 ? &_gpu_model_src_gl : &_gpu_model_src;
-    if (s.len == 0) {
-        String_append(s, g.webgl2 ? _gpu_model_uniform : _gpu_model_storage);
-        String_append(s, _gpu_model_shader);
-    }
-    return s.data;
-}
+import "_model/shader.esk";
 
 // Loads a model file: Wavefront OBJ when the name ends in .obj, a ViroReact model when it
 // ends in .vrx (any case), glTF (.gltf or .glb) otherwise.
@@ -551,19 +393,55 @@ Result<GpuTexture, string> _gpu_model_morph_texture(*Gpu g, *GltfPrimitive p) {
     return out;
 }
 
-Result<int, string> _gpu_model_pipelines(*GpuModel self, WGPUTextureFormat format) {
+// Bindings 0 to 21 of the shader for g, or only the shadow pass's.
+void _gpu_model_bindings(*Gpu g, *GpuBindLayout l, bool shadow) {
+    WGPUShaderStage vs = WGPUShaderStage_Vertex;
+    WGPUShaderStage fs = WGPUShaderStage_Fragment;
+    l.uniform(0, vs | fs);
+    l.uniform(1, vs);
+    if (g.webgl2) {
+        l.uniform(3, vs);
+        l.texture(14, vs, WGPUTextureSampleType_UnfilterableFloat);
+        l.uniform(15, vs);
+    } else {
+        l.storage(3, vs, true);
+        l.storage(14, vs, true);
+        l.storage(15, vs, true);
+    }
+    if (shadow) return;
+    l.uniform(2, fs);
+    for (k in 0..5) {
+        l.texture((uint32)(4 + k * 2), fs, WGPUTextureSampleType_Float);
+        l.sampler((uint32)(5 + k * 2), fs, WGPUSamplerBindingType_Filtering);
+    }
+    l.texture(16, fs, WGPUTextureSampleType_Float, WGPUTextureViewDimension_Cube);
+    l.texture(17, fs, WGPUTextureSampleType_Float, WGPUTextureViewDimension_Cube);
+    l.texture(18, fs, WGPUTextureSampleType_Float);
+    l.sampler(19, fs, WGPUSamplerBindingType_Filtering);
+    l.texture(20, fs, WGPUTextureSampleType_Depth);
+    l.sampler(21, fs, WGPUSamplerBindingType_Comparison);
+}
+
+// Pipeline which: bit 0 draws both sides, bit 1 blends, bit 2 is for mirrored nodes, whose
+// triangles wind the other way.
+Result<GpuPipeline, string> _gpu_model_pipeline(*GpuModel self, int which) {
     GpuVertexLayout layout = GpuVertexLayout{stride: (uint64)_GM_VERTEX_FLOATS * 4};
     defer layout.release();
     _gpu_model_layout(&layout);
-    for (i in 0..4) {
-        bool blend = i >= 2;
-        bool two_sided = i % 2 == 1;
-        GpuPipelineDesc d = GpuPipelineDesc{wgsl: _gpu_model_wgsl(&self.gpu), vertex: "vs", fragment: "fs", format: format,
-            layout: &layout, depth: true, depth_read_only: blend, blend: blend,
-            cull: two_sided ? WGPUCullMode_None : WGPUCullMode_Back};
-        GpuPipeline p = Gpu_pipeline(&self.gpu, &d)?;
-        List_push(&self.pipelines, p);
-    }
+    bool blend = (which & 2) != 0;
+    *GpuBindLayout[1] groups = {&self._layout};
+    GpuPipelineDesc d = GpuPipelineDesc{wgsl: _gpu_model_wgsl(&self.gpu), vertex: "vs", fragment: "fs", format: self._options.format,
+        layout: &layout, depth: true, depth_read_only: blend, blend: blend,
+        cull: (which & 1) != 0 ? WGPUCullMode_None : WGPUCullMode_Back, groups: &groups[0], group_count: 1,
+        depth_format: self._options.depth_format, samples: self._options.samples,
+        front_face: (which & 4) != 0 ? WGPUFrontFace_CW : WGPUFrontFace_CCW};
+    return Gpu_pipeline(&self.gpu, &d);
+}
+
+// The four pipelines of an ordinary model; the mirrored ones wait for a mirrored node.
+Result<int, string> _gpu_model_pipelines(*GpuModel self) {
+    for (i in 0..8) List_push(&self.pipelines, GpuPipeline{});
+    for (i in 0..4) self.pipelines.data[i] = _gpu_model_pipeline(self, i)?;
     return Ok<int, string>(0);
 }
 
@@ -609,15 +487,16 @@ void _gpu_model_material_floats(*GltfMaterial gm, *float u) {
     }
 }
 
-// Which nodes draw: a node hidden by KHR_node_visibility hides its descendants too.
+// Which nodes draw: those of the default scene, but a node hidden by KHR_node_visibility
+// hides its descendants too.
 void _gpu_model_visibility(*GpuModel self) {
     *Gltf g = self.data;
     for (i in 0..g.nodes.size) {
-        bool on = true;
+        bool on = self._in_scene[i];
         int n = i;
         int guard = 0;
-        while (n >= 0 && n < g.nodes.size && guard < 4096) {
-            if (g.nodes.data[n].hidden) { on = false; break; }
+        while (on && n >= 0 && n < g.nodes.size && guard < 4096) {
+            if (g.nodes.data[n].hidden) on = false;
             n = g.nodes.data[n].parent;
             guard++;
         }
@@ -626,3 +505,4 @@ void _gpu_model_visibility(*GpuModel self) {
 }
 
 import "_model/draw.esk";
+import "_model/pass.esk";

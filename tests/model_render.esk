@@ -40,6 +40,91 @@ void expect(string what, uint32 got, uint32 want) {
     }
 }
 
+// The quad drawn by a model made with o, its node scaled by x; returns the pixels of a
+// 64x64 target of o's format.
+Result<int, string> draw_with(*Gpu gpu, *Gltf quad, *GpuModelOptions o, float x, float exposure, *void out) {
+    GpuTexture target = gpu.target_with(64, 64, o.format)?;
+    defer target.release();
+    GpuTexture many;
+    defer many.release();
+    GpuTexture depth;
+    defer depth.release();
+    GpuPassOptions po = GpuPassOptions{clear: GpuColor{0.0, 0.0, 0.0, 1.0}, depth: &depth};
+    uint32 samples = o.samples != 0 ? o.samples : (uint32)1;
+    WGPUTextureFormat df = o.depth_format != 0 ? o.depth_format : WGPUTextureFormat_Depth24Plus;
+    GpuTextureDesc dd = GpuTextureDesc{width: 64, height: 64, format: df, samples: samples, usage: WGPUTextureUsage_RenderAttachment};
+    depth = gpu.texture_with(&dd)?;
+    if (samples > 1) {
+        GpuTextureDesc md = GpuTextureDesc{width: 64, height: 64, format: o.format, samples: samples, usage: WGPUTextureUsage_RenderAttachment};
+        many = gpu.texture_with(&md)?;
+        po.resolve = target.view;
+    }
+    GpuModel model = gpu.model_with(quad, o)?;
+    defer model.release();
+    model.exposure = exposure;
+    Vec3 kept = quad.nodes.data[0].scale;
+    quad.nodes.data[0].scale = Vec3{x * kept.x, kept.y, kept.z};
+    model.update(mat4_identity());
+    quad.nodes.data[0].scale = kept;
+    GpuCamera cam = gpu_camera(Vec3{0.0, 0.0, 2.5}, Vec3{0.0, 0.0, 0.0}, 0.8, 1.0, 0.1, 10.0);
+    GpuPass pass = gpu.pass_with(samples > 1 ? many.view : target.view, &po);
+    model.draw(&pass, &cam);
+    pass.end()?;
+    target.read(out)?;
+    return Ok<int, string>(0);
+}
+
+Result<int, string> options(*Gpu gpu, *Gltf quad, *uint8 px) {
+    GpuModelOptions o = GpuModelOptions{format: WGPUTextureFormat_RGBA8Unorm};
+    draw_with(gpu, quad, &o, -1.0, 1.0, px)?;
+    expect("mirrored: top left is green", pixel(px, 16, 16), 0x00ff00);
+    expect("mirrored: top right is red", pixel(px, 48, 16), 0xff0000);
+    o.samples = 4;
+    o.depth_format = WGPUTextureFormat_Depth32Float;
+    draw_with(gpu, quad, &o, 1.0, 1.0, px)?;
+    expect("4 samples: top left is red", pixel(px, 16, 16), 0xff0000);
+    draw_with(gpu, quad, &o, -1.0, 1.0, px)?;
+    expect("4 samples, mirrored: top left is green", pixel(px, 16, 16), 0x00ff00);
+
+    // Lit, a float target keeps what is over 1 and holds linear light.
+    o = GpuModelOptions{format: WGPUTextureFormat_RGBA16Float};
+    List<bool> unlit;
+    defer List_free(&unlit);
+    for (i in 0..quad.materials.size) {
+        List_push(&unlit, quad.materials.data[i].unlit);
+        quad.materials.data[i].unlit = false;
+    }
+    *uint16 half = alloc<uint16>(64 * 64 * 4);
+    defer free(half);
+    draw_with(gpu, quad, &o, 1.0, 100.0, half)?;
+    for (i in 0..quad.materials.size) quad.materials.data[i].unlit = unlit.data[i];
+    // 0x3c00 is 1.0 in half precision
+    if (half[(16 * 64 + 16) * 4] <= 0x3c00) {
+        printf("FAIL a float target cut the light at 1\n");
+        fails++;
+    }
+
+    // A node the scene does not list is neither drawn nor measured.
+    int root = quad.roots.data[0];
+    GltfNode stray;
+    stray.mesh = quad.nodes.data[root].mesh;
+    stray.skin = -1;
+    stray.parent = -1;
+    stray.rotation = quat_identity();
+    stray.scale = Vec3{1.0, 1.0, 1.0};
+    stray.translation = Vec3{0.0, 0.0, 1.0};
+    List_push(&quad.nodes, stray);
+    Vec3 lo;
+    Vec3 hi;
+    quad.bounds(&lo, &hi);
+    if (hi.z > 0.5) {
+        printf("FAIL a node outside the scene is measured\n");
+        fails++;
+    }
+    quad.nodes.size--;
+    return Ok<int, string>(0);
+}
+
 Result<int, string> run() {
     Gpu gpu = gpu_open()?;
     defer gpu.release();
@@ -70,6 +155,7 @@ Result<int, string> run() {
         printf("FAIL skinned strip: %d lit pixels, %d changed by the animation\n", lit, changed);
         fails++;
     }
+    options(&gpu, &quad, px)?;
     return Ok<int, string>(fails);
 }
 

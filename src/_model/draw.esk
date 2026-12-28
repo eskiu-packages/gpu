@@ -1,18 +1,54 @@
 // _model/draw.esk: the drawable model: its GPU resources, lights, morphs, camera and joints (part of model.esk, which imports it in order after the ones before it)
 
+// The slot in _skins of skin's joint matrices (-1: the identity), made at its first use.
+Result<int, string> _gpu_model_skin(*GpuModel self, int skin) {
+    for (i in 0..self._skins.size) {
+        if (self._skins.data[i].skin == skin) return Ok<int, string>(i);
+    }
+    int n = skin >= 0 ? self.data.skins.data[skin].joints.size : 1;
+    if (n < 1) n = 1;
+    if (self.gpu.webgl2 && n > _GM_GL_JOINTS) return Err<int, string>(_gpu_fail("model: a skin with more than 256 joints (WebGL2)", null));
+    GpuBuffer b = (self.gpu.webgl2
+        ? Gpu_buffer(&self.gpu, (uint64)_GM_GL_JOINTS * 64, WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst)
+        : Gpu_buffer(&self.gpu, (uint64)n * 64, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst))?;
+    Mat4 ident = mat4_identity();
+    if (skin < 0) b.write(0, &ident, 64);
+    List_push(&self._skins, _GpuSkin{skin, b});
+    return Ok<int, string>(self._skins.size - 1);
+}
+
 // Uploads data's meshes, materials and textures and builds the pipelines for color targets
 // of format (an sRGB format or not: the shader encodes sRGB itself when it is not). The
 // pipelines test against a Depth24Plus depth texture (Gpu_depth). Point and line
 // primitives are skipped. data must outlive the model. The light
 // starts as a warm white sun from above (intensity 3) with a gray-blue ambient.
 Result<GpuModel, string> Gpu_model(*Gpu self, *Gltf data, WGPUTextureFormat format) {
+    GpuModelOptions o = GpuModelOptions{format: format};
+    return Gpu_model_with(self, data, &o);
+}
+
+// Whether the shader encodes sRGB for a target of format f: an 8 or 10-bit one that does not
+// do it by itself. A float target takes linear light.
+bool _gpu_model_encodes(WGPUTextureFormat f) {
+    return f == WGPUTextureFormat_RGBA8Unorm || f == WGPUTextureFormat_BGRA8Unorm || f == WGPUTextureFormat_RGB10A2Unorm;
+}
+
+// Gpu_model for a target with the settings in o: another depth format, or a multisampled
+// target.
+Result<GpuModel, string> Gpu_model_with(*Gpu self, *Gltf data, *GpuModelOptions o) {
     GpuModel m;
+    m._options = *o;
+    m.exposure = 1.0;
+    m._layout = Gpu_bind_layout(self);
+    _gpu_model_bindings(self, &m._layout, false);
+    m._shadow_layout = Gpu_bind_layout(self);
+    _gpu_model_bindings(self, &m._shadow_layout, true);
     m.gpu = *self;
     m.data = data;
     m.light = GpuLight{Vec3{-0.4, -1.0, -0.6}, Vec3{1.0, 0.97, 0.92}, 3.0, Vec3{0.35, 0.38, 0.42}};
     m.transform = mat4_identity();
-    m.encode_srgb = !_gpu_is_srgb(format);
-    Result<int, string> pr = _gpu_model_pipelines(&m, format);
+    m.encode_srgb = _gpu_model_encodes(o.format);
+    Result<int, string> pr = _gpu_model_pipelines(&m);
     if (!pr.ok) {
         GpuModel_release(&m);
         return Err<GpuModel, string>(pr.error);
@@ -91,6 +127,8 @@ Result<GpuModel, string> Gpu_model(*Gpu self, *Gltf data, WGPUTextureFormat form
                 free(verts);
                 Result<GpuBuffer, string> ib = Gpu_indices(self, gp.indices, (uint64)gp.index_count);
                 if (!vb.ok || !ib.ok) {
+                    if (vb.ok) vb.value.release();
+                    if (ib.ok) ib.value.release();
                     GpuModel_release(&m);
                     return Err<GpuModel, string>(!vb.ok ? vb.error : ib.error);
                 }
@@ -143,26 +181,19 @@ Result<GpuModel, string> Gpu_model(*Gpu self, *Gltf data, WGPUTextureFormat form
             int mi = mesh.primitives.data[p].material;
             d.material = mi >= 0 && mi < nmat ? mi : nmat;
             d.pipeline = m.materials.data[d.material].pipeline;
-            Result<GpuBuffer, string> ub = Gpu_uniform(self, null, 144);
-            int njoints = 1;
             d.skinned = node.skin >= 0 && node.skin < data.skins.size && mesh.primitives.data[p].joints != null;
-            if (d.skinned) njoints = data.skins.data[node.skin].joints.size;
-            if (njoints < 1) njoints = 1;
-            if (self.webgl2 && njoints > _GM_GL_JOINTS) {
-                if (ub.ok) ub.value.release();
+            Result<int, string> jb = _gpu_model_skin(&m, d.skinned ? node.skin : -1);
+            if (!jb.ok) {
                 GpuModel_release(&m);
-                return Err<GpuModel, string>(_gpu_fail("model: a skin with more than 256 joints (WebGL2)", null));
+                return Err<GpuModel, string>(jb.error);
             }
-            Result<GpuBuffer, string> jb = self.webgl2
-                ? Gpu_buffer(self, (uint64)_GM_GL_JOINTS * 64, WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst)
-                : Gpu_buffer(self, (uint64)njoints * 64, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
-            if (!ub.ok || !jb.ok) {
+            d.joints = jb.value;
+            Result<GpuBuffer, string> ub = Gpu_uniform(self, null, 144);
+            if (!ub.ok) {
                 GpuModel_release(&m);
-                return Err<GpuModel, string>(!ub.ok ? ub.error : jb.error);
+                return Err<GpuModel, string>(ub.error);
             }
             d.uniforms = ub.value;
-            d.joints = jb.value;
-            if (!d.skinned) d.joints.write(0, &ident, 64);
             d.targets = m.prims.data[pi].targets;
             if (d.targets > 0) {
                 Result<GpuBuffer, string> wb = self.webgl2
@@ -170,7 +201,6 @@ Result<GpuModel, string> Gpu_model(*Gpu self, *Gltf data, WGPUTextureFormat form
                     : Gpu_buffer(self, (uint64)((d.targets + 3) / 4 * 16), WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
                 if (!wb.ok) {
                     d.uniforms.release();
-                    d.joints.release();
                     GpuModel_release(&m);
                     return Err<GpuModel, string>(wb.error);
                 }
@@ -181,6 +211,7 @@ Result<GpuModel, string> Gpu_model(*Gpu self, *Gltf data, WGPUTextureFormat form
     }
     m.world = alloc<Mat4>(data.nodes.size + 1);
     m.shown = alloc<bool>(data.nodes.size + 1);
+    m._in_scene = _gltf_in_scene(data);
     m.material_version = data.material_version;
     GpuModel_update(&m, ident);
     return Ok<GpuModel, string>(m);
@@ -203,40 +234,60 @@ void GpuModel_update(*GpuModel self, Mat4 transform) {
             self.materials.data[i].uniforms.write(0, &mu, sizeof(mu));
         }
     }
-    *Mat4 jm = null;
-    int jcap = 0;
+    Mat4 last_model;
+    Mat4 last_normal;
+    bool have_normal = false;
+    // Each skin's matrices go up once, and tell whether it mirrors what it moves.
+    *bool flips = alloc<bool>((int64)self._skins.size + 1);
+    defer free(flips);
+    for (i in 0..self._skins.size) {
+        int skin = self._skins.data[i].skin;
+        if (skin < 0) continue;
+        int n = self.data.skins.data[skin].joints.size;
+        if (n < 1) continue;
+        *Mat4 jm = alloc<Mat4>(n);
+        Gltf_joint_matrices(self.data, skin, self.world, jm);
+        self._skins.data[i].joints.write(0, jm, (uint64)n * 64);
+        flips[i] = _gpu_model_mirrors(&jm[0]);
+        free(jm);
+    }
     for (i in 0..self.draws.size) {
         _GpuDraw* d = &self.draws.data[i];
-        Mat4 model = transform * self.world[d.node];
-        float skinned = 0.0;
-        if (d.skinned) {
-            model = transform;
-            skinned = 1.0;
-            int skin = self.data.nodes.data[d.node].skin;
-            int n = self.data.skins.data[skin].joints.size;
-            if (n > jcap) {
-                if (jm != null) free(jm);
-                jm = alloc<Mat4>(n);
-                jcap = n;
-            }
-            Gltf_joint_matrices(self.data, skin, self.world, jm);
-            d.joints.write(0, jm, (uint64)n * 64);
+        Mat4 model = d.skinned ? transform : transform * self.world[d.node];
+        d.mirrored = _gpu_model_mirrors(&model) != flips[d.joints];
+        if (d.mirrored) _gpu_model_mirrored_pipeline(self, d.pipeline + 4);
+        if (d.targets > 0) _gpu_model_upload_weights(self, d);
+        if (d.has_sent && memcmp(&d.sent[0], &model.m[0], 64) == 0) continue;
+        if (!have_normal || memcmp(&last_model.m[0], &model.m[0], 64) != 0) {
+            last_normal = model.inverse().transpose();
+            last_model = model;
+            have_normal = true;
         }
-        Mat4 normal = model.inverse().transpose();
-        float[36] u;
         for (k in 0..16) {
-            u[k] = model.m[k];
-            u[16 + k] = normal.m[k];
+            d.sent[k] = model.m[k];
+            d.sent[16 + k] = last_normal.m[k];
         }
-        u[32] = skinned;
+        d.sent[32] = d.skinned ? 1.0 : 0.0;
         if (d.targets > 0) {
-            u[33] = (float)d.targets;
-            u[34] = (float)self.prims.data[d.prim].vertex_count;
-            _gpu_model_upload_weights(self, d);
+            d.sent[33] = (float)d.targets;
+            d.sent[34] = (float)self.prims.data[d.prim].vertex_count;
         }
-        d.uniforms.write(0, &u, 144);
+        d.has_sent = true;
+        d.uniforms.write(0, &d.sent[0], 144);
     }
-    if (jm != null) free(jm);
+}
+
+// Whether m turns a shape into its mirror image (a negative determinant).
+bool _gpu_model_mirrors(*Mat4 m) {
+    *float a = &m.m[0];
+    return a[0] * (a[5] * a[10] - a[6] * a[9]) - a[4] * (a[1] * a[10] - a[2] * a[9]) + a[8] * (a[1] * a[6] - a[2] * a[5]) < 0.0;
+}
+
+// Makes pipeline which the first time a mirrored node needs it.
+void _gpu_model_mirrored_pipeline(*GpuModel self, int which) {
+    if (self.pipelines.data[which].handle != null) return;
+    Result<GpuPipeline, string> p = _gpu_model_pipeline(self, which);
+    if (p.ok) self.pipelines.data[which] = p.value;
 }
 
 void _gpu_model_upload_weights(*GpuModel self, _GpuDraw* d) {
@@ -298,8 +349,10 @@ Result<int, string> GpuModel_enable_shadows(*GpuModel self, *GpuShadowOptions o)
     GpuVertexLayout layout = GpuVertexLayout{stride: (uint64)_GM_VERTEX_FLOATS * 4};
     defer layout.release();
     _gpu_model_layout(&layout);
+    *GpuBindLayout[1] groups = {&self._shadow_layout};
     GpuPipelineDesc d = GpuPipelineDesc{wgsl: _gpu_model_wgsl(&self.gpu), vertex: "vs_shadow", fragment: null, layout: &layout,
-        depth: true, depth_format: WGPUTextureFormat_Depth32Float, depth_bias_slope: so.slope_bias};
+        depth: true, depth_format: WGPUTextureFormat_Depth32Float, depth_bias_slope: so.slope_bias,
+        groups: &groups[0], group_count: 1};
     Result<GpuPipeline, string> p = Gpu_pipeline(&self.gpu, &d);
     if (!p.ok) {
         map.release();
@@ -360,20 +413,6 @@ void _gpu_model_light(*GpuModel self) {
     self.frame.write(128, &f, sizeof(f));
 }
 
-void _gpu_model_shadow_draws(*GpuModel self, *GpuPass pass) {
-    GpuPipeline* pipe = &self.shadow_pipeline;
-    for (i in 0..self.draws.size) {
-        _GpuDraw* d = &self.draws.data[i];
-        if (self.materials.data[d.material].blend || !self.shown[d.node]) continue;
-        _GpuPrim* pr = &self.prims.data[d.prim];
-        pipe.bind(0, &self.frame);
-        pipe.bind(1, &d.uniforms);
-        pipe.bind(3, &d.joints);
-        _gpu_model_bind_morph(self, pipe, d, pr);
-        pass.draw_indexed(pipe, &pr.vertices, &pr.indices, pr.index_count, 1);
-    }
-}
-
 // Renders the shadow map from the light, in a submission of its own. The
 // opaque and masked parts cast shadows (masks as if opaque), blended ones do
 // not. Does nothing when shadows are off.
@@ -395,99 +434,6 @@ Result<int, string> GpuModel_render_shadows_in(*GpuModel self, *GpuEncoder enc) 
     GpuPass pass = GpuEncoder_pass_with(enc, null, &o);
     _gpu_model_shadow_draws(self, &pass);
     return pass.end();
-}
-
-void _gpu_model_bind_morph(*GpuModel self, *GpuPipeline pipe, _GpuDraw* d, _GpuPrim* pr) {
-    if (self.gpu.webgl2) pipe.bind_texture(14, d.targets > 0 ? &pr.morph_tex : &self._no_morph_tex);
-    else pipe.bind(14, d.targets > 0 ? &pr.morph : &self._no_morph);
-    pipe.bind(15, d.targets > 0 ? &d.weights : &self._no_morph);
-}
-
-void _gpu_model_bind(*GpuModel self, *GpuPipeline pipe, _GpuDraw* d) {
-    _GpuMat* mat = &self.materials.data[d.material];
-    pipe.bind(0, &self.frame);
-    pipe.bind(1, &d.uniforms);
-    pipe.bind(2, &mat.uniforms);
-    pipe.bind(3, &d.joints);
-    for (k in 0..5) {
-        pipe.bind_texture((uint32)(4 + k * 2), &self.textures.data[mat.tex[k]]);
-        pipe.bind_sampler((uint32)(5 + k * 2), &self.samplers.data[mat.samp[k]]);
-    }
-    _GpuPrim* pr = &self.prims.data[d.prim];
-    _gpu_model_bind_morph(self, pipe, d, pr);
-    pipe.bind_texture(16, self.ibl != null ? &self.ibl.irradiance : &self._no_cube);
-    pipe.bind_texture(17, self.ibl != null ? &self.ibl.specular : &self._no_cube);
-    pipe.bind_texture(18, self.ibl != null ? &self.ibl.brdf : &self.textures.data[1]);
-    pipe.bind_sampler(19, self.ibl != null ? &self.ibl.sampler : &self.samplers.data[0]);
-    pipe.bind_texture(20, self.shadows ? &self.shadow_map : &self._no_shadow);
-    pipe.bind_sampler(21, &self.shadow_sampler);
-}
-
-// Draws the model into pass (which needs a depth texture) as seen by camera:
-// opaque and masked parts first, then blended parts from back to front.
-void GpuModel_draw(*GpuModel self, *GpuPass pass, *GpuCamera camera) {
-    Mat4 vp = camera.proj * camera.view;
-    Vec3 dir = self.light.direction.normalize();
-    float[56] f;
-    for (k in 0..16) f[k] = vp.m[k];
-    f[16] = camera.eye.x;
-    f[17] = camera.eye.y;
-    f[18] = camera.eye.z;
-    f[19] = 1.0;
-    f[20] = dir.x;
-    f[21] = dir.y;
-    f[22] = dir.z;
-    f[23] = self.light.intensity;
-    f[24] = self.light.color.x;
-    f[25] = self.light.color.y;
-    f[26] = self.light.color.z;
-    f[27] = 1.0;
-    f[28] = self.light.ambient.x;
-    f[29] = self.light.ambient.y;
-    f[30] = self.light.ambient.z;
-    f[31] = self.encode_srgb ? 1.0 : 0.0;
-    if (self.shadows) {
-        for (k in 0..16) f[32 + k] = self.light_view_proj.m[k];
-        for (k in 0..4) f[48 + k] = self._shadow_params[k];
-    }
-    if (self.ibl != null) {
-        f[52] = 1.0;
-        f[53] = self.ibl.intensity;
-        f[54] = GpuIbl_max_lod(self.ibl);
-    }
-    self.frame.write(0, &f, sizeof(f));
-    List<int> blended;
-    defer List_free(&blended);
-    for (i in 0..self.draws.size) {
-        _GpuDraw* d = &self.draws.data[i];
-        if (!self.shown[d.node]) continue;
-        if (self.materials.data[d.material].blend) {
-            Vec3 c = (self.transform * self.world[d.node]).point(Vec3{0.0, 0.0, 0.0});
-            d.depth = (camera.view.point(c)).z;
-            List_push(&blended, i);
-            continue;
-        }
-        GpuPipeline* pipe = &self.pipelines.data[d.pipeline];
-        _gpu_model_bind(self, pipe, d);
-        _GpuPrim* pr = &self.prims.data[d.prim];
-        pass.draw_indexed(pipe, &pr.vertices, &pr.indices, pr.index_count, 1);
-    }
-    for (a in 0..blended.size) {
-        for (b in a + 1..blended.size) {
-            if (self.draws.data[blended.data[b]].depth < self.draws.data[blended.data[a]].depth) {
-                int t = blended.data[a];
-                blended.data[a] = blended.data[b];
-                blended.data[b] = t;
-            }
-        }
-    }
-    for (i in 0..blended.size) {
-        _GpuDraw* d = &self.draws.data[blended.data[i]];
-        GpuPipeline* pipe = &self.pipelines.data[d.pipeline];
-        _gpu_model_bind(self, pipe, d);
-        _GpuPrim* pr = &self.prims.data[d.prim];
-        pass.draw_indexed(pipe, &pr.vertices, &pr.indices, pr.index_count, 1);
-    }
 }
 
 // A camera at eye looking at target, with a perspective of fovy radians.
@@ -528,9 +474,20 @@ void GpuModel_release(*GpuModel self) {
     }
     for (i in 0..self.draws.size) {
         self.draws.data[i].uniforms.release();
-        self.draws.data[i].joints.release();
+        WGPUBindGroup[2] groups = {self.draws.data[i].group, self.draws.data[i].shadow_group};
+        for (k in 0..2) {
+            if (groups[k] == null) continue;
+            wgpuBindGroupRelease(groups[k]);
+            _gpu_count_group(-1);
+        }
         if (self.draws.data[i].targets > 0) self.draws.data[i].weights.release();
     }
+    for (i in 0..self._skins.size) self._skins.data[i].joints.release();
+    List_free(&self._skins);
+    self._layout.release();
+    self._shadow_layout.release();
+    if (self._in_scene != null) free(self._in_scene);
+    self._in_scene = null;
     GpuModel_disable_shadows(self);
     self._no_morph.release();
     self._no_morph_tex.release();
