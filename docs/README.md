@@ -20,7 +20,7 @@ Guides and reference for gpu. The [README](../README.md) has the overview.
 
 ## Platforms
 
-| Modules | macOS arm64 | Linux x86-64 | Windows x86-64 | iOS (arm64, simulator) | Android (arm64, x86-64) | WebAssembly |
+| Modules | macOS (arm64, x86-64) | Linux (x86-64, arm64) | Windows x86-64 | iOS (arm64, simulator) | Android (arm64, x86-64) | WebAssembly |
 |---|---|---|---|---|---|---|
 | WebGPU: `<gpu>`, `<gpu/core>`, `<gpu/render>`, `<gpu/yuv>`, `<gpu/model>`, `<gpu/nn>`, `<gpu/train>`, `<gpu/raw>` | yes (Metal) | yes (Vulkan) | yes (DirectX 12, Vulkan) | yes (Metal) | yes (Vulkan) | yes (the browser's WebGPU; rendering also on WebGL2) |
 | `<gpu/window>` (SDL3 desktop windows) | yes | yes | yes | no (use `<gpu/ui>`) | no (use `<gpu/ui>`) | yes (the page's canvas) |

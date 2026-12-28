@@ -21,7 +21,9 @@ GpuYuv yuv;        // from gpu.yuv(surface.format), once
 // (eskiu-packages/video).
 Result<int, string> show(*GpuYuvImage frame) {
     yuv.upload(frame)?;
-    GpuFrame f = surface.frame()?;
+    Result<GpuFrame, string> next = surface.frame();
+    if (!next.ok) return Ok<int, string>(0);   // no frame this time
+    GpuFrame f = next.value;
     GpuPass pass = gpu.pass(f.view, GpuColor{0.0, 0.0, 0.0, 1.0}, null);
     GpuYuvDraw d = GpuYuvDraw{width: (float)surface.width, height: (float)surface.height,
                               fit: GPU_YUV_COVER, mirror: frame.front};

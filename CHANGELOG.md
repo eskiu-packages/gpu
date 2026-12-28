@@ -5,6 +5,32 @@ All notable changes to this package are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Added
+
+- `Gpu_model_with` and `GpuModelOptions`: a model drawn with another depth format or into a multisampled target. `GpuModel.exposure` and `GpuModel.tone` (`GPU_TONE_NEUTRAL`, `GPU_TONE_ACES`) adjust the lit colors.
+- `GpuPipelineDesc.front_face`.
+- `Gpu_take_error` gives the errors the GPU reports after the call that caused them, and `Gpu_lost` tells that the device is gone.
+- `GpuSurface_set_present_mode`, `GpuSurface_drop` and `GpuEncoder_release` (a recording that is not submitted).
+
+### Changed
+
+- `GpuModel` keeps its bind groups and sends a node again only when it moved. With 2,001 still nodes, `update` went from 5.7 to 0.45 ms and `draw` from 4.9 to 0.06 ms (Apple M4 Pro). A skin's matrices are sent once per frame, not once per primitive.
+- `GpuModel` draws, and `Gltf_bounds` measures, only the nodes of the default scene (`Gltf.roots`). A node added by hand needs its index in `roots`.
+- `GpuModel` writes linear light to float targets such as RGBA16Float, without cutting it at 1; it encoded sRGB there.
+- `NnProgram_run` returns the first error of the operations recorded. They were printed, and the program ran without them.
+- `use_gpu_keys` releases the keys that are down when the window or the view loses the keyboard.
+- An OBJ file with many objects loads with less memory: 20,000 went from 473 to 51 MB.
+
+### Fixed
+
+- A surface no longer ends the program when it is configured with a size of 0 (a minimized window) or over the GPU's limit, asked for a frame before it is configured, or left with a frame that was not presented. `GpuSurface_frame` configures an outdated surface again by itself.
+- A node with a mirrored scale is drawn right side out.
+- Damaged or hostile files give an error where they could crash or take gigabytes: sizes in `.hdr`, JPEG, sparse glTF accessors, glTF animation weights and safetensors, and nesting in GGUF and `.vrx` files.
+- Running out of GPU memory in `Gpu_buffer` or a texture is an `Err`.
+- `Gltf_bounds` measures a skinned mesh where it is drawn, without its own node's transform.
+- `<gpu/ui>` on iOS sends the end of the surface when the view leaves the window, as the other hosts do. On Windows, a button held when another window takes the mouse is cancelled.
+- Memory leaks when a glTF mesh or a model's buffers fail to load.
+
 ## [0.8.2] - 2026-12-25
 
 ### Added

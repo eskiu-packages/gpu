@@ -24,7 +24,12 @@ while (running) {
         if (ev.kind == WINDOW_QUIT) running = false;
         if (ev.kind == WINDOW_RESIZE) surface.configure(ev.width, ev.height);
     }
-    GpuFrame frame = surface.frame()?;
+    Result<GpuFrame, string> next = surface.frame();
+    if (!next.ok) {   // minimized or hidden: no frame this time
+        time_sleep_ms(16);
+        continue;
+    }
+    GpuFrame frame = next.value;
     GpuPass pass = gpu.pass(frame.view, GpuColor{0.08, 0.08, 0.1, 1.0}, null);
     pass.draw(&pipe, null, 3, 1);
     pass.end()?;
@@ -43,8 +48,9 @@ ub.write(0, &mvp, sizeof(Mat4));
 
 Both examples quit with Escape, or after N frames with `--frames N`.
 
-The rest of the rendering API is in [docs/rendering.md](rendering.md):
+The rest of the rendering API:
 
+- [windows that are minimized, and lost devices](rendering.md#surfaces-errors-and-lost-devices)
 - [textures and samplers](rendering.md#textures-and-samplers) from pixels, PNG and JPEG
 - [image decoding options](image.md): EXIF orientation and the pixel limit
 - [frames with several passes](rendering.md#frames-with-several-passes-bind-groups-blending-and-depth), bind groups, blending and depth
@@ -55,6 +61,25 @@ The rest of the rendering API is in [docs/rendering.md](rendering.md):
 - [compressed textures, KTX2 and HDR images](rendering.md#compressed-textures-ktx2-and-hdr-images)
 - [sRGB and linear views](rendering.md#srgb-and-linear-views)
 - [instances, ranges, viewport and scissor](rendering.md#instances-ranges-viewport-and-scissor)
+
+## Surfaces, errors and lost devices
+
+`surface.frame()` is an `Err` when there is nothing to draw into: the surface has no size (a
+minimized window gives 0 by 0), or its window is hidden or changing. Skip the frame and ask
+again at the next one; ending the program there closes it when the user minimizes it. A
+surface that went out of date is configured again by `frame()` itself, and
+`surface.configure` accepts a size of 0.
+
+A frame ends with `surface.present(&frame)`, or with `surface.drop(&frame)` when it should not
+be shown. One left without either, after a `?` for example, is dropped by the next `frame()`.
+`surface.set_present_mode(WGPUPresentMode_Mailbox)` changes how frames wait for the display and
+returns whether the surface supports the mode.
+
+Most calls return their errors. What the GPU reports later, such as a write past the end of a
+buffer, is kept for `gpu.take_error(&message)`, which returns each one once: a program can
+print it once per frame. `gpu.lost()` is true once the device is gone, after a driver update or
+an unplugged GPU. Nothing made with it works again, so release everything and start over from
+`gpu_open()`.
 
 API reference: [`<gpu/render>`](api.md#gpurender), [`<gpu/core>`](api.md#gpucore), [`<gpu/async>`](api.md#gpuasync).
 
@@ -314,7 +339,7 @@ RGBA16Float texture (`image_f16` converts one value):
 ```eskiu
 HdrBitmap sky = hdr_load("sky.hdr")?;
 defer sky.free();
-*uint16 half = alloc<uint16>((int)(sky.width * sky.height * 4));
+*uint16 half = alloc<uint16>((int64)sky.width * sky.height * 4);
 sky.to_half(half);
 GpuTextureDesc d = GpuTextureDesc{width: sky.width, height: sky.height, format: WGPUTextureFormat_RGBA16Float};
 GpuTexture env = gpu.texture_with(&d)?;
@@ -353,7 +378,8 @@ if (rb.ready()) {
 ```
 
 For skinning in your own shader, `gpu.joints(&gltf, skin)` (from `<gpu/model>`) is a storage
-buffer of a skin's joint matrices (`array<mat4x4<f32>>`, joint j at byte j * 64) and
+buffer of a skin's joint matrices (declare it `array<vec4<f32>>`, joint j's columns at
+`4 * j` to `4 * j + 3`: some Adreno drivers misread an array of `mat4x4`) and
 `gpu.joints_uniform(&gltf, skin, capacity)` a uniform buffer of `capacity` matrices;
 `joints.update(&gltf)` refreshes them from the current pose (after `gltf.animate`). Bind
 `joints.buffer` like any buffer.

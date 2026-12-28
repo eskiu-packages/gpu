@@ -26,8 +26,10 @@ compute pass per token: matrix-vector products in f32, f16, Q8_0 and Q4_0 (with 
 reductions when the device has them), RMSNorm, rotary embeddings, attention over a KV cache,
 SwiGLU and argmax.
 
-`<gpu/train>` trains networks with automatic differentiation and Adam: an MNIST example and the
-API are in [docs/ml.md](ml.md).
+A recorded operation that cannot work, such as one with shapes that do not fit, makes
+`program.run()` return its error and run nothing.
+
+`<gpu/train>` trains networks with automatic differentiation and Adam.
 
 API reference: [`<gpu/nn>`](api.md#gpunn), [`<gpu/train>`](api.md#gputrain), [`<gpu/gguf>`](api.md#gpugguf), [`<gpu/safetensors>`](api.md#gpusafetensors).
 

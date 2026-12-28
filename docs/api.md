@@ -221,6 +221,24 @@ adapter" when the machine does not have it. A program that computes may want Vul
 Windows, where DirectX 12 has no f16 or subgroups without dxcompiler.dll next to the
 program. A browser ignores it.
 
+### Gpu_lost
+
+```eskiu
+bool Gpu_lost(*Gpu self)
+```
+
+Whether the system took the device away (a driver reset or update, an external GPU
+unplugged). Nothing made from this Gpu works then: release it all and open it again.
+
+### Gpu_take_error
+
+```eskiu
+bool Gpu_take_error(*Gpu self, String* out)
+```
+
+Appends to out the last error of a call that returns nothing, such as
+GpuBuffer_write past the end of its buffer, and forgets it; false when there was none.
+
 ### Gpu_release
 
 ```eskiu
@@ -273,6 +291,7 @@ void GpuBuffer_write(*GpuBuffer self, uint64 offset, *void data, uint64 bytes)
 Copies bytes bytes from data into the buffer at byte offset offset. The copy is queued:
 data can be reused as soon as the call returns, and the write lands before the next
 submitted work. offset and bytes must be multiples of 4.
+A wrong range or usage is reported by Gpu_take_error.
 
 ### GpuBuffer_read
 
@@ -1024,7 +1043,8 @@ next update(), or at once with GpuModel_set_weights.
 void Gltf_bounds(*Gltf self, Vec3* lo, Vec3* hi)
 ```
 
-The model's bounds over its scene, in world space.
+The model's bounds over its default scene, in world space. A skinned mesh counts in its
+rest pose, moved by its first joint.
 
 ### GltfSkin_free
 
@@ -1059,7 +1079,7 @@ mantissa * 2^(exponent - 136), as Radiance and stb_image do, with alpha 1.
 ```eskiu
 HdrBitmap sky = hdr_load("sky.hdr")?;
 defer sky.free();
-uint16* half = alloc<uint16>((int)(sky.width * sky.height * 4));
+uint16* half = alloc<uint16>((int64)sky.width * sky.height * 4);
 sky.to_half(half);   // for an RGBA16Float texture
 ```
 
@@ -1108,7 +1128,8 @@ texture.
 Result<HdrBitmap, string> hdr_decode(*uint8 data, uint64 len)
 ```
 
-Decodes a Radiance .hdr file held in memory.
+Decodes a Radiance .hdr file held in memory. An image of more than 268,435,456 pixels is
+rejected.
 
 ### hdr_load
 
@@ -2073,6 +2094,36 @@ struct GpuLight {
 direction points from the light toward the scene; ambient is the sky color
 of the hemisphere term (the ground gets a third of it).
 
+### GpuTone
+
+```eskiu
+enum GpuTone {
+    GPU_TONE_NONE,
+    GPU_TONE_NEUTRAL,
+    GPU_TONE_ACES
+}
+```
+
+How a model's lit colors reach the target. GPU_TONE_NONE cuts them at 1, or keeps them
+whole in a float target (RGBA16Float) for a tone mapping pass of your own.
+GPU_TONE_NEUTRAL is Khronos's PBR Neutral, which leaves colors under 0.8 as they are;
+GPU_TONE_ACES is the filmic curve fitted by Narkowicz.
+
+### GpuModelOptions
+
+```eskiu
+struct GpuModelOptions {
+    WGPUTextureFormat format;
+    WGPUTextureFormat depth_format;
+    uint32 samples;
+}
+```
+
+What Gpu_model_with draws into; the zero of each is what Gpu_model uses:
+- format: the color target's format.
+- depth_format: the depth texture's (Depth24Plus).
+- samples: 4 for a multisampled target and depth texture (Gpu_target_msaa), 1 otherwise.
+
 ### GpuModel
 
 ```eskiu
@@ -2094,6 +2145,8 @@ struct GpuModel {
     int material_version;
     Mat4 transform;
     bool encode_srgb;
+    float exposure;
+    GpuTone tone;
     *GpuIbl ibl;
     bool shadows;
     GpuShadowOptions shadow;
@@ -2112,6 +2165,8 @@ shadows, shadow and the shadow_ fields are the state GpuModel_enable_shadows set
 with light_view_proj the light's matrix of the last render_shadows. world holds each
 node's world matrix from the last update(). The other fields are the model's pipelines,
 textures, samplers, buffers and draw list.
+exposure multiplies the lit color (1 at the start) and tone says how colors past 1 are
+brought into the screen's range (GpuTone); neither touches unlit materials.
 
 ### GpuShadowOptions
 
@@ -2158,6 +2213,15 @@ of format (an sRGB format or not: the shader encodes sRGB itself when it is not)
 pipelines test against a Depth24Plus depth texture (Gpu_depth). Point and line
 primitives are skipped. data must outlive the model. The light
 starts as a warm white sun from above (intensity 3) with a gray-blue ambient.
+
+### Gpu_model_with
+
+```eskiu
+Result<GpuModel, string> Gpu_model_with(*Gpu self, *Gltf data, *GpuModelOptions o)
+```
+
+Gpu_model for a target with the settings in o: another depth format, or a multisampled
+target.
 
 ### GpuModel_update
 
@@ -2225,15 +2289,6 @@ Result<int, string> GpuModel_render_shadows_in(*GpuModel self, *GpuEncoder enc)
 
 GpuModel_render_shadows as a pass of enc, before the pass that draws the
 model in the same submission.
-
-### GpuModel_draw
-
-```eskiu
-void GpuModel_draw(*GpuModel self, *GpuPass pass, *GpuCamera camera)
-```
-
-Draws the model into pass (which needs a depth texture) as seen by camera:
-opaque and masked parts first, then blended parts from back to front.
 
 ### gpu_camera
 
@@ -2328,6 +2383,15 @@ void GpuJoints_release(*GpuJoints self)
 
 Releases the buffer and frees the matrices.
 
+### GpuModel_draw
+
+```eskiu
+void GpuModel_draw(*GpuModel self, *GpuPass pass, *GpuCamera camera)
+```
+
+Draws the model into pass (which needs a depth texture) as seen by camera:
+opaque and masked parts first, then blended parts from back to front.
+
 
 ## `<gpu/nn>`
 
@@ -2392,6 +2456,7 @@ struct NnProgram {
     float eps;
     float rope_base;
     bool rope_neox;
+    String err;
 }
 ```
 
@@ -2485,7 +2550,9 @@ and a position, for a transformer).
 Result<int, string> NnProgram_run(*NnProgram self)
 ```
 
-Runs every recorded dispatch in order, as one compute pass.
+Runs every recorded dispatch in order, as one compute pass. Fails, running nothing, with
+the first error of the operations recorded (a shape that does not fit, a buffer too
+large) or of the pass.
 
 ### NnProgram_release
 
@@ -2950,6 +3017,7 @@ struct GpuPipelineDesc {
     uint32 samples;
     *GpuColorTarget targets;
     uint32 target_count;
+    WGPUFrontFace front_face;
 }
 ```
 
@@ -3171,11 +3239,15 @@ struct GpuSurface {
     uint32 width;
     uint32 height;
     WGPUTextureFormat view_format;
+    bool configured;
+    WGPUPresentMode present_mode;
 }
 ```
 
 view_format, when set (GpuSurface_configure_with), is a second format the
-frames are also seen through: the sRGB or linear twin of format.
+frames are also seen through: the sRGB or linear twin of format. configured is false
+while the surface has no size (before configure, or after configure(0, 0)): it has no
+frames then. present_mode is what GpuSurface_set_present_mode chose.
 
 ### GpuFrame
 
@@ -3184,11 +3256,12 @@ struct GpuFrame {
     WGPUTexture texture;
     WGPUTextureView view;
     WGPUTextureView alt_view;
+    uint64 id;
 }
 ```
 
 A frame to draw into: view in the surface's format and, when the surface
-has a view_format, alt_view in that one (null otherwise).
+has a view_format, alt_view in that one (null otherwise). id counts the surface's frames.
 
 ### Gpu_vertices
 
@@ -3715,6 +3788,15 @@ Result<int, string> GpuEncoder_submit(*GpuEncoder self)
 
 Sends the passes to the GPU and reports the errors of the whole frame.
 
+### GpuEncoder_release
+
+```eskiu
+void GpuEncoder_release(*GpuEncoder self)
+```
+
+Drops a recording that will not be submitted, such as before an early return with an
+error; does nothing after submit(). End its passes first.
+
 ### Gpu_pass
 
 ```eskiu
@@ -3914,7 +3996,20 @@ void GpuSurface_configure(*GpuSurface self, uint32 width, uint32 height)
 ```
 
 Sets the size of the surface's frames, in pixels; call it again when the
-window is resized.
+window is resized. A size of 0 (a minimized window) leaves the surface without frames
+until the next call, and a size over the GPU's largest texture is cut to it. A frame not
+presented yet is dropped.
+
+### GpuSurface_set_present_mode
+
+```eskiu
+bool GpuSurface_set_present_mode(*GpuSurface self, WGPUPresentMode mode)
+```
+
+How frames wait for the display: WGPUPresentMode_Fifo, the default, shows one each
+refresh; _Mailbox shows the newest without tearing and does not hold the program back;
+_Immediate shows it at once and may tear. Returns false, changing nothing, when the
+surface does not have mode. It takes effect at once.
 
 ### GpuSurface_configure_with
 
@@ -3935,8 +4030,20 @@ Vulkan needs VK_KHR_swapchain_mutable_format.
 Result<GpuFrame, string> GpuSurface_frame(*GpuSurface self)
 ```
 
-The next frame to draw into. An error means the surface needs configure()
-again (after a resize) or the frame was skipped.
+The next frame to draw into, for GpuSurface_present or GpuSurface_drop. An error means
+there is no frame to draw this time (the surface has no size, or its window is hidden or
+changing): skip the drawing and ask again at the next one. A surface that went out of
+date is configured again here. A frame that was neither presented nor dropped, as
+after an early return, is dropped.
+
+### GpuSurface_drop
+
+```eskiu
+void GpuSurface_drop(*GpuSurface self, *GpuFrame frame)
+```
+
+Gives frame back without showing it; does nothing when it was already presented or
+dropped.
 
 ### GpuSurface_present
 
@@ -3944,7 +4051,8 @@ again (after a resize) or the frame was skipped.
 void GpuSurface_present(*GpuSurface self, *GpuFrame frame)
 ```
 
-Shows the frame and releases it. In a browser the canvas shows it at the next display
+Shows the frame and releases it; does nothing with a frame that was already presented or
+dropped. In a browser the canvas shows it at the next display
 refresh: present releases the frame and suspends the program until the browser's
 next animation frame, which keeps a frame loop at the display's rate.
 
@@ -3954,8 +4062,8 @@ next animation frame, which keeps a frame loop at the display's rate.
 void GpuSurface_release(*GpuSurface self)
 ```
 
-Unconfigures and releases the surface; a second call does nothing. Present or drop the
-current frame first.
+Unconfigures and releases the surface, dropping a frame not presented yet; a second call
+does nothing.
 
 ### Gpu_timer
 
@@ -4625,9 +4733,9 @@ Parses "key down NAME" / "key up NAME" from the "gpu" native channel.
 void use_gpu_keys(escaping fn(GpuKey)->void on_key)
 ```
 
-Calls on_key with each key that goes down or up while a GpuView is mounted (macOS and
-Windows; the mobile hosts have no keyboard of their own). A text field being typed in keeps
-its keys.
+Calls on_key with each key that goes down or up while a GpuView is mounted (macOS,
+Windows and Linux; the mobile hosts have no keyboard of their own). A text field being typed
+in keeps its keys. When the window loses the keyboard, the keys down come up.
 
 ### GpuView
 

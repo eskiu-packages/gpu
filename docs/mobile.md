@@ -37,7 +37,9 @@ void App() {
     use_frame(ready.get(), void(Tick tick) {
 #ifndef __wasm__
         int n = touches.count();   // fingers down; touches.down has each one's id and position
-        GpuFrame frame = surface.frame().value;
+        Result<GpuFrame, string> next = surface.frame();
+        if (!next.ok) return;   // no frame this time
+        GpuFrame frame = next.value;
         GpuPass pass = gpu.pass(frame.view, GpuColor{n > 0 ? 0.6 : 0.08, 0.08, 0.1, 1.0}, null);
         (void)pass.end();
         surface.present(&frame);
@@ -99,7 +101,8 @@ the left button is the finger with id 0 and the right one id 1, each from its pr
 release. `use_gpu_keys(fn(GpuKey))` gives the keyboard while a `GpuView` is mounted: `down`
 and `name` (a letter or digit in lower case, or `space`, `tab`, `escape`, `return`,
 `backspace`, the arrows `left` `right` `up` `down`, `shift`), the first press of a held key
-only. A text field being typed in keeps its keys, and so do shortcuts (Command on macOS,
+only. When the window loses the keyboard, the keys that were down come up. A text field being
+typed in keeps its keys, and so do shortcuts (Command on macOS,
 Control, Alt or Super on Linux); Escape reaches the host as well.
 
 On Linux the surface sits above the window's own drawing, so ui views laid over a `GpuView`

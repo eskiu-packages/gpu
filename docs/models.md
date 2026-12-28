@@ -21,8 +21,7 @@ pass.end()?;
 
 glTF (`.gltf`, `.glb`), OBJ and `.vrx` files load into the same `Gltf`, and `GpuModel` draws them with
 metallic-roughness shading, normal maps, skinning and animation.
-[`examples/model.esk`](../examples/model.esk) is a viewer. What the loaders read, the
-materials and the lighting are in [docs/models.md](models.md).
+[`examples/model.esk`](../examples/model.esk) is a viewer.
 
 Morph targets follow the glTF weights, from animations or `model.set_weights`
 ([docs/morph.md](morph.md)). Image-based lighting from an HDR environment
@@ -36,6 +35,25 @@ model.enable_shadows(null)?;            // then each frame, before the pass: mod
 ```
 
 API reference: [`<gpu/gltf>`](api.md#gpugltf), [`<gpu/obj>`](api.md#gpuobj), [`<gpu/vrx>`](api.md#gpuvrx), [`<gpu/model>`](api.md#gpumodel).
+
+`gpu.model` draws into a target of the given format with a `Depth24Plus` depth texture.
+`gpu.model_with` takes the rest: another depth format, or 4 samples for a target and depth
+texture made with `gpu.target_msaa`.
+
+```eskiu
+GpuModelOptions o = GpuModelOptions{format: surface.format, samples: 4};
+GpuModel model = gpu.model_with(&data, &o)?;
+model.exposure = 1.2;                 // multiplies the light, 1 at the start
+model.tone = GPU_TONE_NEUTRAL;        // how light past 1 fits the screen
+```
+
+`GPU_TONE_NONE` (the default) cuts colors at 1, `GPU_TONE_NEUTRAL` is Khronos's PBR Neutral and
+`GPU_TONE_ACES` a filmic curve. A float target such as RGBA16Float holds linear light and, with
+`GPU_TONE_NONE`, keeps what is past 1 for a tone mapping pass of your own. Unlit materials
+ignore all three.
+
+Only the nodes of the file's default scene are drawn and measured (`Gltf.roots`; every node when
+the file names no scene). To add a node by hand, push its index to `roots` too.
 
 The loader reads meshes (every attribute type, sparse accessors, strips and fans), PBR
 materials with their textures and samplers, the node hierarchy, skins and animations
