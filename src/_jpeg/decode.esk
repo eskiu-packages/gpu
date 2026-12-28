@@ -88,6 +88,8 @@ string _j_sof(*_Jpeg j, *uint8 s, int n, int kind) {
     }
     j.mcux = (j.w + (int64)(8 * j.hmax) - 1) / (int64)(8 * j.hmax);
     j.mcuy = (j.h + (int64)(8 * j.vmax) - 1) / (int64)(8 * j.vmax);
+    // Every block group takes at least one bit, whatever the coding.
+    if (j.mcux * j.mcuy / 8 > (int64)j.len) return "jpeg: the file is too short for its size";
     for (i in 0..j.nc) {
         *_JComp c = &j.comp[i];
         if (j.hmax % c.h != 0 || j.vmax % c.v != 0) return "jpeg: unsupported sampling factors";

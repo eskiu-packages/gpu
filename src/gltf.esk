@@ -541,4 +541,5 @@ int _gltf_ncomp(string t) {
 }
 
 import "_gltf/access.esk";
+import "_gltf/mesh.esk";
 import "_gltf/read.esk";

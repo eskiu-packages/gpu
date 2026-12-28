@@ -1,0 +1,178 @@
+// Files made to break a loader: sizes that overflow, offsets near 2^64 and nesting with no
+// end. Each one must come back as an error, with no crash and no huge allocation.
+import <io>;
+import <mem>;
+import <fs>;
+import <string>;
+import <libc>;
+import <list>;
+import <result>;
+import <gpu/gltf>;
+import <gpu/image>;
+import <gpu/safetensors>;
+import <gpu/gguf>;
+import <gpu/vrx>;
+
+int fails = 0;
+
+void rejected(string what, bool ok, string error, string want) {
+    if (ok) {
+        printf("FAIL %s: accepted\n", what);
+        fails++;
+    } else if (strstr(error, want) == null) {
+        printf("FAIL %s: \"%s\", want \"%s\"\n", what, error, want);
+        fails++;
+    }
+}
+
+void bytes(List<uint8>* out, *void data, int n) {
+    for (i in 0..n) List_push(out, ((*uint8)data)[i]);
+}
+
+void u32(List<uint8>* out, uint32 v) {
+    bytes(out, &v, 4);
+}
+
+void u64(List<uint8>* out, uint64 v) {
+    bytes(out, &v, 8);
+}
+
+void hdr(string size, string want) {
+    String s;
+    defer String_free(&s);
+    String_append(&s, "#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n");
+    String_append(&s, size);
+    for (i in 0..64) String_append(&s, "\x10\x20\x30\x40");
+    Result<HdrBitmap, string> r = hdr_decode((*uint8)s.data, (uint64)s.len);
+    rejected(size, r.ok, r.error, want);
+}
+
+void gltf(string what, string json, string want) {
+    Result<Gltf, string> r = gltf_parse((*uint8)json, (uint64)strlen(json), null);
+    rejected(what, r.ok, r.error, want);
+}
+
+// GGUF metadata of one array holding arrays, depth deep.
+Result<Gguf, string> nested(List<uint8>* f, int depth) {
+    u32(f, 0x46554747);
+    u32(f, 3);
+    u64(f, 0);
+    u64(f, 1);
+    u64(f, 1);
+    List_push(f, 'k');
+    u32(f, 9);
+    for (i in 0..depth - 1) {
+        u32(f, 9);
+        u64(f, 1);
+    }
+    u32(f, 0);
+    u64(f, 1);
+    for (i in 0..64) List_push(f, 0);
+    *uint8 copy = alloc<uint8>(f.size);
+    memcpy(copy, f.data, f.size);
+    Result<Gguf, string> r = gguf_parse(copy, (uint64)f.size);
+    if (!r.ok) free(copy);
+    return r;
+}
+
+// A protobuf of nodes nested depth deep (field 13, length-delimited).
+void vrx_nodes(List<uint8>* out, int depth) {
+    List<uint8> inner;
+    defer List_free(&inner);
+    for (d in 0..depth) {
+        List<uint8> next;
+        List_push(&next, 13 << 3 | 2);
+        uint32 n = (uint32)inner.size;
+        while (n >= 128) {
+            List_push(&next, (uint8)(n & 127 | 128));
+            n = n >> 7;
+        }
+        List_push(&next, (uint8)n);
+        bytes(&next, inner.data, inner.size);
+        List_free(&inner);
+        inner = next;
+    }
+    bytes(out, inner.data, inner.size);
+}
+
+int main() {
+    hdr("-Y 65536 +X 65536\n", "too large");
+    hdr("-Y 16000 +X 16000\n", "truncated");
+    hdr("-Y 32 +X 32768\n", "truncated");
+
+    // tests/data/j420_1x1.jpg, declared as 16000x16000 in its frame header.
+    int64 n = 0;
+    *uint8 jpg = fs_read_all("tests/data/j420_1x1.jpg", &n);
+    for (i in 0..n - 9) {
+        if (jpg[i] == 0xFF && jpg[i + 1] == 0xC0) {
+            jpg[i + 5] = 0x3E;
+            jpg[i + 6] = 0x80;
+            jpg[i + 7] = 0x3E;
+            jpg[i + 8] = 0x80;
+        }
+    }
+    Result<Bitmap, string> jr = image_decode(jpg, (uint64)n);
+    rejected("a small JPEG of 256 million pixels", jr.ok, jr.error, "too short");
+    free(jpg);
+
+    string head = "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":36,\"uri\":\"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA\"}],\"bufferViews\":[{\"buffer\":0,\"byteLength\":36}],";
+    String j;
+    defer String_free(&j);
+    String_append(&j, head);
+    String_append(&j, "\"accessors\":[{\"componentType\":5126,\"type\":\"VEC3\",\"count\":1048576,\"sparse\":{\"count\":1048576,\"indices\":{\"bufferView\":0,\"byteOffset\":18446744073708503040,\"componentType\":5121},\"values\":{\"bufferView\":0,\"byteOffset\":18446744073696968704}}}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0}}]}]}");
+    gltf("sparse offsets near 2^64", j.data, "reads past");
+    String_clear(&j);
+    String_append(&j, head);
+    String_append(&j, "\"accessors\":[{\"componentType\":5126,\"type\":\"VEC3\",\"count\":268435456}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0}}]}]}");
+    gltf("268 million zeros", j.data, "too large");
+    String_clear(&j);
+    String_append(&j, head);
+    String_append(&j, "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"type\":\"VEC3\",\"count\":3},{\"componentType\":5126,\"type\":\"VEC3\",\"count\":2}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1}}]}]}");
+    gltf("a NORMAL of another count", j.data, "differs from POSITION");
+
+    // 65536 weights and 65536 keys: their product is 2^32. The output holds one value a key,
+    // so the channel does nothing.
+    String_clear(&j);
+    String_append(&j, head);
+    String_append(&j, "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"type\":\"VEC3\",\"count\":3},{\"componentType\":5126,\"type\":\"SCALAR\",\"count\":65536},{\"componentType\":5126,\"type\":\"SCALAR\",\"count\":65536}],\"nodes\":[{\"mesh\":0}],\"animations\":[{\"channels\":[{\"sampler\":0,\"target\":{\"node\":0,\"path\":\"weights\"}}],\"samplers\":[{\"input\":1,\"output\":2}]}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0}}],\"weights\":[0");
+    for (i in 1..65536) String_append(&j, ",0");
+    String_append(&j, "]}]}");
+    Result<Gltf, string> many = gltf_parse((*uint8)j.data, (uint64)j.len, null);
+    if (!many.ok) {
+        printf("FAIL 65536 weights: %s\n", many.error);
+        fails++;
+    } else {
+        many.value.animate(0, 0.5);
+        if (many.value.nodes.data[0].weights.data[65535] != 0.0) fails++;
+        many.value.free();
+    }
+
+    string tensor = "{\"a\":{\"dtype\":\"F16\",\"shape\":[2147483648,4294967296,2],\"data_offsets\":[0,0]}}";
+    List<uint8> st;
+    defer List_free(&st);
+    u64(&st, (uint64)strlen(tensor));
+    bytes(&st, tensor, (int)strlen(tensor));
+    Result<Safetensors, string> sr = safetensors_parse(st.data, (uint64)st.size);
+    rejected("a shape of 2^64 values", sr.ok, sr.error, "bad shape");
+
+    List<uint8> deep;
+    defer List_free(&deep);
+    Result<Gguf, string> gr = nested(&deep, 200000);
+    rejected("200000 nested arrays", gr.ok, gr.error, "corrupt");
+    List<uint8> two;
+    defer List_free(&two);
+    gr = nested(&two, 2);
+    if (!gr.ok) {
+        printf("FAIL an array of arrays: %s\n", gr.error);
+        fails++;
+    } else gr.value.free();
+
+    List<uint8> nodes;
+    defer List_free(&nodes);
+    vrx_nodes(&nodes, 4000);
+    Result<Gltf, string> vr = _vrx_parse_pb(nodes.data, (uint64)nodes.size, null);
+    rejected("4000 nested nodes", vr.ok, vr.error, "nested too deep");
+
+    printf("hostile files: %d failures\n", fails);
+    return fails == 0 ? 0 : 1;
+}

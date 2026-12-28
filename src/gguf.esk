@@ -176,9 +176,12 @@ void _gguf_scalar(*_GgufReader r, int type, GgufValue* v) {
     r.p = r.p + n;
 }
 
+// Arrays inside arrays past this depth are rejected.
+const int _GGUF_MAX_NESTING = 16;
+
 // Skips one value of type (for array elements); false when it runs past the
-// end.
-bool _gguf_skip(*_GgufReader r, int type) {
+// end or nests too deep.
+bool _gguf_skip(*_GgufReader r, int type, int depth) {
     if (type == _GGUF_STRING) {
         uint64 n = _gguf_u64(r);
         if (!_gguf_need(r, n)) return false;
@@ -188,8 +191,10 @@ bool _gguf_skip(*_GgufReader r, int type) {
     if (type == _GGUF_ARRAY) {
         int et = (int)_gguf_u32(r);
         uint64 n = _gguf_u64(r);
+        if (depth >= _GGUF_MAX_NESTING) r.bad = true;
+        if (r.bad) return false;
         for (i in 0..n) {
-            if (!_gguf_skip(r, et)) return false;
+            if (!_gguf_skip(r, et, depth + 1)) return false;
         }
         return !r.bad;
     }
@@ -286,14 +291,14 @@ Result<Gguf, string> gguf_parse(*uint8 data, uint64 len) {
             v.count = _gguf_u64(&r);
             v.data = r.p;
             for (k in 0..v.count) {
-                if (!_gguf_skip(&r, v.elem_type)) break;
+                if (!_gguf_skip(&r, v.elem_type, 1)) break;
             }
         } else _gguf_scalar(&r, v.type, &v);
         if (r.bad) {
             String_free(&v.key);
             String_free(&v.str);
             Gguf_free_meta(&g);
-            return Err<Gguf, string>(_gguf_fail("the metadata is truncated", null));
+            return Err<Gguf, string>(_gguf_fail("the metadata is truncated or corrupt", null));
         }
         if (v.key.data != null && strcmp(v.key.data, "general.alignment") == 0 && v.inum > 0) alignment = (uint64)v.inum;
         List_push(&g.meta, v);

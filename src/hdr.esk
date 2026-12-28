@@ -8,7 +8,7 @@
 //
 //     HdrBitmap sky = hdr_load("sky.hdr")?;
 //     defer sky.free();
-//     uint16* half = alloc<uint16>((int)(sky.width * sky.height * 4));
+//     uint16* half = alloc<uint16>((int64)sky.width * sky.height * 4);
 //     sky.to_half(half);   // for an RGBA16Float texture
 
 import <mem>;
@@ -174,7 +174,8 @@ bool _hdr_scanline(*_Hdr h, *uint8 row, uint32 w) {
     return true;
 }
 
-// Decodes a Radiance .hdr file held in memory.
+// Decodes a Radiance .hdr file held in memory. An image of more than 268,435,456 pixels is
+// rejected.
 Result<HdrBitmap, string> hdr_decode(*uint8 data, uint64 len) {
     if (data == null || len < 2 || data[0] != '#' || data[1] != '?') return Err<HdrBitmap, string>("hdr: not a Radiance file");
     _Hdr h = _Hdr{data, len, 0};
@@ -198,11 +199,18 @@ Result<HdrBitmap, string> hdr_decode(*uint8 data, uint64 len) {
     i += 2;
     int64 cols = _hdr_num(&line[0], &i);
     if (rows <= 0 || cols <= 0 || rows > 65536 || cols > 65536) return Err<HdrBitmap, string>("hdr: bad resolution");
+    if (rows * cols > 0x10000000) return Err<HdrBitmap, string>("hdr: image too large");
+    // A row takes at least one RGBE value.
+    if ((uint64)rows * 4 > h.len - h.at) return Err<HdrBitmap, string>("hdr: truncated or corrupt pixel data");
     double[256] scale;
     for (e in 1..256) scale[e] = pow(2.0, (double)(e - 136));
-    HdrBitmap img = HdrBitmap{(uint32)cols, (uint32)rows, alloc<float>((int)(cols * rows * 4))};
-    *uint8 row = alloc<uint8>((int)(cols * 4));
+    HdrBitmap img = HdrBitmap{(uint32)cols, (uint32)rows, alloc<float>(cols * rows * 4)};
+    *uint8 row = alloc<uint8>(cols * 4);
     defer free((*void)row);
+    if (img.rgba == null || row == null) {
+        HdrBitmap_free(&img);
+        return Err<HdrBitmap, string>("hdr: out of memory");
+    }
     for (y in 0..rows) {
         if (!_hdr_scanline(&h, row, (uint32)cols)) {
             HdrBitmap_free(&img);

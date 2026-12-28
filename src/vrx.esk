@@ -229,6 +229,7 @@ struct _Vrx {
     List<_VrxBone> bones;
     List<String> image_paths;
     List<_VrxJoined> joined;
+    bool too_deep;
 }
 
 const int _VRX_VERTEX = 0;

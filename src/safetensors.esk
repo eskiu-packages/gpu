@@ -124,7 +124,8 @@ Result<Safetensors, string> safetensors_parse(*uint8 data, uint64 len) {
             if (esize == 0) err = "unsupported dtype in ";
             t.count = 1;
             for (*JsonValue d = sh.child; d != null && err == null; d = d.next) {
-                if (d.kind != JNumber || d.num < 0.0 || d.num > 1e12 || t.ndims >= 8) err = "a bad shape in ";
+                if (d.kind != JNumber || d.num < 0.0 || d.num > 1e12 || t.ndims >= 8
+                    || (d.num >= 1.0 && t.count > ((uint64)1 << 60) / (uint64)d.num)) err = "a bad shape in ";
                 else {
                     t.shape[t.ndims] = (uint64)d.num;
                     t.ndims++;

@@ -184,8 +184,8 @@ void Gltf_animate(*Gltf self, int anim, float t) {
             // Scalar outputs, one per target for each key (three for a cubic
             // spline: in-tangents, values and out-tangents).
             int w = n.weights.size;
-            uint32 per = s.interpolation == GLTF_CUBIC ? s.count * 3 : s.count;
-            if (w > 0 && s.width == 1 && s.values != null && s.value_count >= per * (uint32)w) {
+            uint64 per = s.interpolation == GLTF_CUBIC ? (uint64)s.count * 3 : (uint64)s.count;
+            if (w > 0 && s.width == 1 && s.values != null && (uint64)s.value_count >= per * (uint64)w) {
                 _gltf_sample_n(s, t, n.weights.data, w, false);
             }
             continue;
@@ -211,22 +211,56 @@ void Gltf_set_weights(*Gltf self, int node, *float weights, int count) {
     for (k in 0..(count < n.weights.size ? count : n.weights.size)) n.weights.data[k] = weights[k];
 }
 
-// The model's bounds over its scene, in world space.
+// Which nodes the default scene holds (every node when it has no roots), one bool each; the
+// caller frees it.
+*bool _gltf_in_scene(*Gltf self) {
+    int n = self.nodes.size;
+    *bool in_scene = alloc<bool>((int64)n + 1);
+    for (i in 0..self.roots.size) in_scene[self.roots.data[i]] = true;
+    *bool root = alloc<bool>((int64)n + 1);
+    memcpy(root, in_scene, (int64)n);
+    for (i in 0..n) {
+        int top = i;
+        for (guard in 0..4096) {
+            if (self.nodes.data[top].parent < 0) break;
+            top = self.nodes.data[top].parent;
+        }
+        in_scene[i] = root[top] || self.roots.size == 0;
+    }
+    free(root);
+    return in_scene;
+}
+
+// The matrix that places a mesh's vertices at rest: its node's world matrix, or for a skinned
+// mesh, which ignores its node's transform, the skin's first joint matrix.
+Mat4 _gltf_mesh_matrix(*Gltf self, int node, *Mat4 world) {
+    int skin = self.nodes.data[node].skin;
+    if (skin < 0 || skin >= self.skins.size || self.skins.data[skin].joints.size == 0) return world[node];
+    Mat4 ib;
+    memcpy(&ib.m[0], self.skins.data[skin].inverse_bind, 64);
+    return world[self.skins.data[skin].joints.data[0]] * ib;
+}
+
+// The model's bounds over its default scene, in world space. A skinned mesh counts in its
+// rest pose, moved by its first joint.
 void Gltf_bounds(*Gltf self, Vec3* lo, Vec3* hi) {
     *Mat4 world = alloc<Mat4>(self.nodes.size + 1);
     defer free(world);
     Gltf_world(self, world);
+    *bool in_scene = _gltf_in_scene(self);
+    defer free(in_scene);
     bool any = false;
     for (i in 0..self.nodes.size) {
         int m = self.nodes.data[i].mesh;
-        if (m < 0) continue;
+        if (m < 0 || !in_scene[i]) continue;
         GltfMesh* mesh = &self.meshes.data[m];
+        Mat4 skinned = _gltf_mesh_matrix(self, i, world);
         for (p in 0..mesh.primitives.size) {
             GltfPrimitive* pr = &mesh.primitives.data[p];
             for (c in 0..8) {
                 Vec3 corner = Vec3{(c & 1) != 0 ? pr.max.x : pr.min.x, (c & 2) != 0 ? pr.max.y : pr.min.y,
                     (c & 4) != 0 ? pr.max.z : pr.min.z};
-                Vec3 w = world[i].point(corner);
+                Vec3 w = pr.joints != null ? skinned.point(corner) : world[i].point(corner);
                 if (!any) {
                     *lo = w;
                     *hi = w;

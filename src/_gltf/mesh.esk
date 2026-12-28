@@ -1,0 +1,168 @@
+// _gltf/mesh.esk: the meshes' primitives and morph targets (part of gltf.esk, which imports it in order after the ones before it)
+
+// Turns strip (5) and fan (6) indices into a triangle list.
+void _gltf_to_list(*GltfPrimitive p, int mode) {
+    uint32 n = p.index_count;
+    if (n < 3) {
+        p.index_count = 0;
+        p.mode = GLTF_TRIANGLES;
+        return;
+    }
+    *uint32 out = alloc<uint32>((int64)(n - 2) * 3);
+    for (i in 0..n - 2) {
+        uint32 a = p.indices[0];
+        uint32 b = p.indices[i + 1];
+        uint32 c = p.indices[i + 2];
+        if (mode == 5) {
+            a = p.indices[i];
+            if (i % 2 == 1) {
+                b = p.indices[i + 2];
+                c = p.indices[i + 1];
+            }
+        }
+        out[(int64)i * 3] = a;
+        out[(int64)i * 3 + 1] = b;
+        out[(int64)i * 3 + 2] = c;
+    }
+    free(p.indices);
+    p.indices = out;
+    p.index_count = (n - 2) * 3;
+    p.mode = GLTF_TRIANGLES;
+}
+
+// Reads one primitive of a mesh into p. On an error p keeps what was read, for the caller
+// to free.
+string _gltf_read_primitive(*Gltf g, *JsonValue pj, *GltfPrimitive p) {
+    p.mode = _gj_int(pj, "mode", 4);
+    p.material = _gj_int(pj, "material", -1);
+    if (p.material >= g.materials.size) p.material = -1;
+    *JsonValue at = _gj(pj, "attributes");
+    int pos = _gj_int(at, "POSITION", -1);
+    if (pos < 0 || pos >= g._accessors.size) return _gltf_fail("a primitive has no POSITION", null);
+    p.vertex_count = _gltf_count(g, pos);
+    p.positions = _gltf_floats(g, pos, 3);
+    if (p.positions == null) return _gltf_fail("out of memory for the vertices", null);
+    _GltfAccessor* pa = &g._accessors.data[pos];
+    if (pa.has_minmax) {
+        p.min = Vec3{pa.min[0], pa.min[1], pa.min[2]};
+        p.max = Vec3{pa.max[0], pa.max[1], pa.max[2]};
+    } else if (p.vertex_count > 0) {
+        p.min = Vec3{p.positions[0], p.positions[1], p.positions[2]};
+        p.max = p.min;
+        for (i in 0..p.vertex_count) {
+            Vec3 v = Vec3{p.positions[i * 3], p.positions[i * 3 + 1], p.positions[i * 3 + 2]};
+            p.min = Vec3{v.x < p.min.x ? v.x : p.min.x, v.y < p.min.y ? v.y : p.min.y, v.z < p.min.z ? v.z : p.min.z};
+            p.max = Vec3{v.x > p.max.x ? v.x : p.max.x, v.y > p.max.y ? v.y : p.max.y, v.z > p.max.z ? v.z : p.max.z};
+        }
+    }
+    int[8] attrs;
+    string[8] names = {"NORMAL", "TEXCOORD_0", "TEXCOORD_1", "TANGENT", "COLOR_0", "WEIGHTS_0", "JOINTS_0", ""};
+    for (k in 0..7) {
+        int ai = _gj_int(at, names[k], -1);
+        if (ai >= 0 && (ai >= g._accessors.size || _gltf_count(g, ai) != p.vertex_count)) {
+            return _gltf_fail("an attribute's count differs from POSITION's: ", names[k]);
+        }
+        attrs[k] = ai;
+    }
+    if (attrs[0] >= 0) p.normals = _gltf_floats(g, attrs[0], 3);
+    if (attrs[1] >= 0) p.uvs = _gltf_floats(g, attrs[1], 2);
+    if (attrs[2] >= 0) p.uvs1 = _gltf_floats(g, attrs[2], 2);
+    if (attrs[3] >= 0) p.tangents = _gltf_floats(g, attrs[3], 4);
+    if (attrs[4] >= 0) {
+        p.colors = _gltf_floats(g, attrs[4], 4);
+        if (p.colors != null && g._accessors.data[attrs[4]].ncomp == 3) {
+            for (i in 0..p.vertex_count) p.colors[i * 4 + 3] = 1.0;
+        }
+    }
+    if (attrs[5] >= 0) p.weights = _gltf_floats(g, attrs[5], 4);
+    if (attrs[6] >= 0) {
+        p.joints = _gltf_uints(g, attrs[6], 4);
+        if (p.joints == null) return _gltf_fail("JOINTS_0 must be unsigned integers", null);
+    }
+    int ii = _gj_int(pj, "indices", -1);
+    if (ii >= 0) {
+        p.indices = _gltf_uints(g, ii, 1);
+        if (p.indices == null) return _gltf_fail("indices must be unsigned integers", null);
+        p.index_count = _gltf_count(g, ii);
+        for (i in 0..p.index_count) {
+            if (p.indices[i] >= p.vertex_count) return _gltf_fail("an index is out of range", null);
+        }
+    } else {
+        p.index_count = p.vertex_count;
+        p.indices = alloc<uint32>((int64)p.vertex_count + 1);
+        for (i in 0..p.vertex_count) p.indices[i] = i;
+    }
+    string terr = _gltf_read_targets(g, pj, p);
+    if (terr != null) return terr;
+    if (p.mode == 5 || p.mode == 6) _gltf_to_list(p, p.mode);
+    return null;
+}
+
+string _gltf_read_meshes(*Gltf g, *JsonValue root) {
+    *JsonValue arr = _gj_arr(root, "meshes");
+    if (arr == null) return null;
+    for (*JsonValue m = arr.child; m != null; m = m.next) {
+        GltfMesh mesh;
+        _gj_name(m, &mesh.name);
+        List_push(&g.meshes, mesh);
+        GltfMesh* gm = &g.meshes.data[g.meshes.size - 1];
+        *JsonValue prims = _gj_arr(m, "primitives");
+        if (prims == null) continue;
+        for (*JsonValue pj = prims.child; pj != null; pj = pj.next) {
+            *JsonValue ext = _gj(pj, "extensions");
+            if (_gj(ext, "KHR_draco_mesh_compression") != null && _gj(_gj(pj, "attributes"), "POSITION") == null) {
+                return _gltf_fail("Draco compression is not supported", null);
+            }
+            GltfPrimitive p;
+            string err = _gltf_read_primitive(g, pj, &p);
+            // An unfinished primitive is freed with the model.
+            List_push(&gm.primitives, p);
+            if (err != null) return err;
+            if (p.target_count > gm.weights.size) List_resize(&gm.weights, p.target_count);
+        }
+        *JsonValue wj = _gj_arr(m, "weights");
+        if (wj != null) {
+            int k = 0;
+            for (*JsonValue c = wj.child; c != null; c = c.next) {
+                if (k >= gm.weights.size) List_resize(&gm.weights, k + 1);
+                if (c.kind == JNumber) gm.weights.data[k] = (float)c.num;
+                k++;
+            }
+        }
+    }
+    return null;
+}
+
+// Reads a primitive's morph targets: each one's POSITION, NORMAL and TANGENT
+// deltas (three floats per vertex).
+string _gltf_read_targets(*Gltf g, *JsonValue pj, *GltfPrimitive p) {
+    *JsonValue targets = _gj_arr(pj, "targets");
+    if (targets == null) return null;
+    int n = 0;
+    for (*JsonValue t = targets.child; t != null; t = t.next) n++;
+    if (n == 0) return null;
+    string[3] names = {"POSITION", "NORMAL", "TANGENT"};
+    int64 per = (int64)p.vertex_count * 3;
+    p.target_count = n;
+    int ti = 0;
+    for (*JsonValue t = targets.child; t != null; t = t.next) {
+        for (k in 0..3) {
+            int ai = _gj_int(t, names[k], -1);
+            if (ai < 0) continue;
+            if (ai >= g._accessors.size || _gltf_count(g, ai) != p.vertex_count) {
+                return _gltf_fail("a morph target's count differs from POSITION's: ", names[k]);
+            }
+            *float* dst = &p.target_positions;
+            if (k == 1) dst = &p.target_normals;
+            if (k == 2) dst = &p.target_tangents;
+            if (*dst == null) *dst = alloc<float>(per * n + 1);
+            if (*dst == null) return _gltf_fail("out of memory for the morph targets", null);
+            *float src = _gltf_floats(g, ai, 3);
+            if (src == null) continue;
+            memcpy(*dst + per * ti, src, per * 4);
+            free(src);
+        }
+        ti++;
+    }
+    return null;
+}

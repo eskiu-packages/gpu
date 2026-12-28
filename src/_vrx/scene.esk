@@ -122,8 +122,14 @@ Quat _vrx_euler(float x, float y, float z) {
     return qz * qy * qx;
 }
 
-// A viro.Node under parent (-1 for a root); returns its node index.
-int _vrx_node(*_Vrx v, _Pb b, int parent) {
+// Nodes nested deeper than this make the file an error.
+const int _VRX_MAX_NESTING = 256;
+
+// A viro.Node under parent (-1 for a root), depth nodes below its root; returns its node
+// index, -1 when it nests too deep.
+int _vrx_node(*_Vrx v, _Pb b, int parent, int depth) {
+    if (depth >= _VRX_MAX_NESTING) v.too_deep = true;
+    if (v.too_deep) return -1;
     GltfNode n;
     n.mesh = -1;
     n.skin = -1;
@@ -177,7 +183,7 @@ int _vrx_node(*_Vrx v, _Pb b, int parent) {
         if (mesh >= 0 && skinned) _vrx_skin(v, skin, id, &skel, &keys);
     }
     for (i in 0..keys.size) _vrx_keyframes(v, keys.data[i], id, i);
-    for (i in 0..subs.size) _vrx_node(v, subs.data[i], id);
+    for (i in 0..subs.size) _vrx_node(v, subs.data[i], id, depth + 1);
     return id;
 }
 
@@ -239,21 +245,26 @@ void _vrx_cleanup(*_Vrx v) {
     List_free(&v.joined);
 }
 
-// Inflates a zlib stream of unknown size.
+// Inflates a zlib stream of unknown size, up to 1 GiB.
 Result<*uint8, string> _vrx_inflate(*uint8 data, uint64 len, *uint64 out_len) {
-    uint64 cap = len * 8 + 4096;
+    uint64 most = (uint64)1 << 30;
+    // Deflate shrinks at most 1032 to 1.
+    if (len < most / 1032) most = len * 1032 + 4096;
+    uint64 cap = len < most / 8 ? len * 8 + 4096 : most;
+    if (cap > most) cap = most;
     while (true) {
         *uint8 out = alloc<uint8>((int64)cap);
+        if (out == null) return Err<*uint8, string>(_vrx_fail("out of memory", null));
         Result<uint64, string> r = inflate_zlib(data, len, out, cap);
         if (r.ok) {
             *out_len = r.value;
             return Ok<*uint8, string>(out);
         }
         free(out);
-        if (strcmp(r.error, "inflate: too much data") != 0 || cap > (uint64)1 << 32) {
+        if (strcmp(r.error, "inflate: too much data") != 0 || cap >= most) {
             return Err<*uint8, string>(_vrx_fail("", r.error));
         }
-        cap = cap * 4;
+        cap = cap < most / 4 ? cap * 4 : most;
     }
     return Err<*uint8, string>(_vrx_fail("inflate failed", null));
 }
@@ -273,13 +284,13 @@ Result<Gltf, string> _vrx_parse_pb(*uint8 raw, uint64 n, string base_dir) {
     }
     b = root;
     while (_pb_next(&b, &f, &w)) {
-        if (f == 13 && w == 2) _vrx_node(&v, _pb_bytes(&b), -1);
+        if (f == 13 && w == 2) _vrx_node(&v, _pb_bytes(&b), -1, 0);
         else _pb_skip(&b, w);
     }
     _vrx_cleanup(&v);
-    if (v.g.meshes.size == 0) {
+    if (v.too_deep || v.g.meshes.size == 0) {
         Gltf_free(&v.g);
-        return Err<Gltf, string>(_vrx_fail("the file has no geometry", null));
+        return Err<Gltf, string>(_vrx_fail(v.too_deep ? "nodes nested too deep" : "the file has no geometry", null));
     }
     return Ok<Gltf, string>(v.g);
 }
