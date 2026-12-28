@@ -140,14 +140,14 @@ int _obj_new_mesh(*_Obj o, string name) {
 
 _ObjPrim* _obj_prim(*_Obj o) {
     if (o.mesh < 0) o.mesh = _obj_new_mesh(o, null);
-    for (i in 0..o.prims.size) {
-        _ObjPrim* p = &o.prims.data[i];
-        if (p.mesh == o.mesh && p.material == o.material) return p;
+    // A mesh is not taken up again once another starts, so its primitives are the last ones.
+    for (int i = o.prims.size - 1; i >= 0 && o.prims.data[i].mesh == o.mesh; i--) {
+        if (o.prims.data[i].material == o.material) return &o.prims.data[i];
     }
     _ObjPrim p;
     p.mesh = o.mesh;
     p.material = o.material;
-    p.cap = 1024;
+    p.cap = 32;
     p.table = alloc<_ObjKey>((int64)p.cap);
     p.all_uv = true;
     p.all_n = true;
