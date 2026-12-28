@@ -4,6 +4,7 @@
 // pick another animation, Escape quits; --frames N quits after N frames.
 import <io>;
 import <libc>;
+import <time>;
 import <gpu>;
 import <gpu/math>;
 import <gpu/gltf>;
@@ -73,8 +74,9 @@ Result<int, string> run(string path, int max_frames) {
             (float)(cos((double)yaw) * cos((double)pitch))} * dist;
         GpuCamera cam = gpu_camera(eye, center, 0.8, (float)surface.width / (float)surface.height, radius * 0.02, radius * 50.0);
         Result<GpuFrame, string> fr = surface.frame();
+        // a minimized window has nothing to draw into
         if (!fr.ok) {
-            surface.configure(surface.width, surface.height);
+            time_sleep_ms(16);
             continue;
         }
         GpuFrame frame = fr.value;

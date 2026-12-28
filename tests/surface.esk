@@ -1,0 +1,88 @@
+// A surface used out of order gives errors instead of ending the program: no size yet, a
+// size of 0, a frame never presented, one presented twice, and a size over the limit.
+// It draws into a CAMetalLayer with no window, so it does its work on macOS only.
+import <io>;
+import <result>;
+import <gpu>;
+
+int fails = 0;
+
+void check(string what, bool ok) {
+    if (ok) return;
+    printf("FAIL %s\n", what);
+    fails++;
+}
+
+#ifdef __APPLE__
+#pragma link("objc")
+#pragma framework("QuartzCore")
+extern *void objc_getClass(string name);
+extern *void sel_registerName(string name);
+extern *void objc_msgSend(*void self, *void sel);
+
+Result<int, string> draw(*Gpu gpu, *GpuSurface s, *GpuFrame f) {
+    GpuPass pass = gpu.pass(f.view, GpuColor{1.0, 0.0, 0.0, 1.0}, null);
+    return pass.end();
+}
+
+Result<int, string> run() {
+    Gpu gpu = gpu_open()?;
+    defer gpu.release();
+    GpuSurface s = gpu.surface_metal(objc_msgSend(objc_getClass("CAMetalLayer"), sel_registerName("layer")))?;
+    defer s.release();
+    check("no frame before configure", !s.frame().ok);
+    s.configure(0, 0);
+    check("no frame at size 0", !s.frame().ok && !s.configured);
+    s.configure(64, 48);
+    GpuFrame a = s.frame()?;
+    draw(&gpu, &s, &a)?;
+    // never presented: the next frame drops it
+    GpuFrame b = s.frame()?;
+    draw(&gpu, &s, &b)?;
+    s.present(&a);
+    s.present(&b);
+    s.present(&b);
+    GpuFrame c = s.frame()?;
+    s.drop(&c);
+    s.drop(&c);
+    GpuFrame d = s.frame()?;
+    s.configure(32, 32);
+    s.present(&d);
+    s.configure(0, 10);
+    check("no frame once minimized", !s.frame().ok);
+    s.configure(1 << 30, 16);
+    check("a size over the limit is cut", s.width < 1 << 30 && s.width >= 8192);
+    s.configure(64, 64);
+    check("fifo is always there", s.set_present_mode(WGPUPresentMode_Fifo));
+    GpuFrame e = s.frame()?;
+    draw(&gpu, &s, &e)?;
+    s.present(&e);
+
+    // A recording left halfway does not disturb the next one.
+    GpuEncoder left = gpu.encoder();
+    left.release();
+    left.release();
+    String err;
+    defer String_free(&err);
+    check("no error so far", !gpu.take_error(&err) && !gpu.lost());
+    GpuBuffer u = gpu.uniform(null, 16)?;
+    uint32[8] big;
+    u.write(0, &big[0], 32);
+    check("a write past the end is reported once", gpu.take_error(&err) && err.len > 0 && !gpu.take_error(&err));
+    u.release();
+    (void)s.frame();
+    return Ok<int, string>(0);
+}
+#endif
+
+int main() {
+#ifdef __APPLE__
+    Result<int, string> r = run();
+    if (!r.ok) {
+        printf("error: %s\n", r.error);
+        return 1;
+    }
+#endif
+    printf("surface: %d failures\n", fails);
+    return fails == 0 ? 0 : 1;
+}

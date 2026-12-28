@@ -41,8 +41,17 @@ extern void emscripten_sleep(uint32 ms);
 extern int emscripten_run_script_int(string script);
 #endif
 
+// A pipeline of GpuTexture_generate_mips.
+struct _GpuMipPipe {
+    WGPUTextureFormat format;
+    WGPURenderPipeline pipeline;
+    WGPUBindGroupLayout layout;
+}
+
 struct _GpuState {
     String uncaptured;
+    uint32 max_texture;
+    List<_GpuMipPipe> mips;
     // wgpu's OpenGL backend (Gpu_texture_with)
     bool gl;
     // the device's pipeline cache (WGPUPipelineCache, Android only: _core/cache.esk)
@@ -192,6 +201,15 @@ void _gpu_on_map(WGPUMapAsyncStatus status, WGPUStringView message, *void u1, *v
 void _gpu_on_uncaptured(*WGPUDevice device, WGPUErrorType kind, WGPUStringView message, *void u1, *void u2) {
     *_GpuState st = (*_GpuState)u1;
     _gpu_set_msg(&st.uncaptured, message);
+}
+
+// The devices the driver took away. Kept apart from _GpuState: a browser may report a loss
+// after the Gpu is released.
+List<WGPUDevice> _gpu_lost_devices;
+
+void _gpu_on_lost(*WGPUDevice device, WGPUDeviceLostReason reason, WGPUStringView message, *void u1, *void u2) {
+    if (device == null || reason != WGPUDeviceLostReason_Unknown) return;
+    List_push(&_gpu_lost_devices, *device);
 }
 
 void _gpu_on_done(WGPUQueueWorkDoneStatus status, WGPUStringView message, *void u1, *void u2) {
@@ -344,6 +362,7 @@ Result<Gpu, string> gpu_open_on(WGPUBackendType backend) {
     cache = _gpu_cache_wanted() && _gpu_want(&g, (WGPUFeatureName)WGPUNativeFeature_PipelineCache, &features[0], &nfeatures);
 #endif
     g.max_buffer = limits.maxBufferSize;
+    g.state.max_texture = limits.maxTextureDimension2D;
     WGPUAdapterInfo info;
     wgpuAdapterGetInfo(g.adapter, &info);
     g.subgroup_min = info.subgroupMinSize;
@@ -356,6 +375,7 @@ Result<Gpu, string> gpu_open_on(WGPUBackendType backend) {
     wgpuAdapterInfoFreeMembers(info);
     WGPUDeviceDescriptor dd = WGPUDeviceDescriptor{label: gpu_str("eskiu"), requiredFeatureCount: nfeatures,
         requiredFeatures: &features[0], requiredLimits: &limits,
+        deviceLostCallbackInfo: WGPUDeviceLostCallbackInfo{mode: WGPUCallbackMode_AllowSpontaneous, callback: (*void)_gpu_on_lost},
         uncapturedErrorCallbackInfo: WGPUUncapturedErrorCallbackInfo{callback: (*void)_gpu_on_uncaptured, userdata1: g.state}};
     WGPURequestDeviceCallbackInfo di = WGPURequestDeviceCallbackInfo{mode: WGPUCallbackMode_AllowSpontaneous, callback: (*void)_gpu_on_device, userdata1: &w};
     w.future = wgpuAdapterRequestDevice(g.adapter, &dd, di).id;
@@ -367,15 +387,53 @@ Result<Gpu, string> gpu_open_on(WGPUBackendType backend) {
         return Err<Gpu, string>(_gpu_fail("no GPU device", &w.msg));
     }
     g.device = (WGPUDevice)w.handle;
+    _gpu_forget_lost(g.device);
     g.queue = wgpuDeviceGetQueue(g.device);
     if (cache) _gpu_cache_open(&g);
     return Ok<Gpu, string>(g);
+}
+
+// Drops a loss recorded for another device that lived at the same address.
+void _gpu_forget_lost(WGPUDevice device) {
+    int i = 0;
+    while (i < _gpu_lost_devices.size) {
+        if (_gpu_lost_devices.data[i] == device) {
+            _gpu_lost_devices.data[i] = _gpu_lost_devices.data[_gpu_lost_devices.size - 1];
+            _gpu_lost_devices.size--;
+        } else i++;
+    }
+}
+
+// Whether the system took the device away (a driver reset or update, an external GPU
+// unplugged). Nothing made from this Gpu works then: release it all and open it again.
+bool Gpu_lost(*Gpu self) {
+    for (i in 0.._gpu_lost_devices.size) {
+        if (_gpu_lost_devices.data[i] == self.device) return true;
+    }
+    return false;
+}
+
+// Appends to out the last error of a call that returns nothing, such as
+// GpuBuffer_write past the end of its buffer, and forgets it; false when there was none.
+bool Gpu_take_error(*Gpu self, String* out) {
+    if (self.state == null || self.state.uncaptured.len == 0) return false;
+    String_append(out, self.state.uncaptured.data);
+    String_clear(&self.state.uncaptured);
+    return true;
 }
 
 // Releases the queue, device, adapter and instance and zeroes the Gpu. Release every
 // object made from it first.
 void Gpu_release(*Gpu self) {
     _gpu_cache_release(self);
+    if (self.state != null) {
+        for (i in 0..self.state.mips.size) {
+            wgpuRenderPipelineRelease(self.state.mips.data[i].pipeline);
+            wgpuBindGroupLayoutRelease(self.state.mips.data[i].layout);
+            _gpu_counts.render_pipelines--;
+        }
+        List_free(&self.state.mips);
+    }
     if (self.queue != null) wgpuQueueRelease(self.queue);
     if (self.device != null) wgpuDeviceRelease(self.device);
     if (self.adapter != null) wgpuAdapterRelease(self.adapter);
@@ -424,13 +482,27 @@ string _gpu_pop(*Gpu g, string what) {
     return _gpu_fail(what, &w.msg);
 }
 
+// _gpu_pop for a creation call that pushed an out-of-memory scope over the validation one.
+string _gpu_pop_memory(*Gpu g, string what) {
+    string memory = _gpu_pop(g, what);
+    if (memory == null) return _gpu_pop(g, what);
+    String kept;
+    defer String_free(&kept);
+    String_append(&kept, memory);
+    (void)_gpu_pop(g, what);
+    String_clear(&_gpu_err);
+    String_append(&_gpu_err, kept.data);
+    return _gpu_err.data;
+}
+
 // A buffer of size bytes with the given WGPUBufferUsage flags, its contents zero. Fails
 // with the validation message, for example when size is above max_buffer.
 Result<GpuBuffer, string> Gpu_buffer(*Gpu self, uint64 size, WGPUBufferUsage usage) {
     _gpu_push(self);
+    wgpuDevicePushErrorScope(self.device, WGPUErrorFilter_OutOfMemory);
     WGPUBufferDescriptor d = WGPUBufferDescriptor{usage: usage, size: size};
     WGPUBuffer b = wgpuDeviceCreateBuffer(self.device, &d);
-    string err = _gpu_pop(self, "buffer");
+    string err = _gpu_pop_memory(self, "buffer");
     if (err != null || b == null) {
         if (b != null) wgpuBufferRelease(b);
         return Err<GpuBuffer, string>(err != null ? err : _gpu_fail("buffer", null));
@@ -450,6 +522,7 @@ Result<GpuBuffer, string> Gpu_storage(*Gpu self, *void data, uint64 bytes) {
 // Copies bytes bytes from data into the buffer at byte offset offset. The copy is queued:
 // data can be reused as soon as the call returns, and the write lands before the next
 // submitted work. offset and bytes must be multiples of 4.
+// A wrong range or usage is reported by Gpu_take_error.
 void GpuBuffer_write(*GpuBuffer self, uint64 offset, *void data, uint64 bytes) {
     wgpuQueueWriteBuffer(self.gpu.queue, self.handle, offset, data, bytes);
 }
@@ -506,95 +579,5 @@ void GpuBuffer_release(*GpuBuffer self) {
     self.handle = null;
 }
 
-WGPUShaderModule _gpu_module(*Gpu g, string wgsl) {
-    WGPUShaderSourceWGSL src = WGPUShaderSourceWGSL{chain: WGPUChainedStruct{null, WGPUSType_ShaderSourceWGSL}, code: gpu_str(wgsl)};
-    WGPUShaderModuleDescriptor md = WGPUShaderModuleDescriptor{nextInChain: (*WGPUChainedStruct)&src};
-    return wgpuDeviceCreateShaderModule(g.device, &md);
-}
-
-// Releases *module once its pipeline is made (or failed): the pipeline does not need it, and
-// a parsed shader holds up to a megabyte.
-void _gpu_drop_module(*WGPUShaderModule module) {
-    if (*module != null) wgpuShaderModuleRelease(*module);
-    *module = null;
-}
-
-// A compute kernel: the function entry of the WGSL source, with the layout
-// of its bind group 0 taken from the shader.
-Result<GpuKernel, string> Gpu_kernel(*Gpu self, string wgsl, string entry) {
-    GpuKernel k;
-    k.gpu = *self;
-    _gpu_push(self);
-    k.module = _gpu_module(self, wgsl);
-    string err = _gpu_pop(self, "shader");
-    if (err != null) {
-        GpuKernel_release(&k);
-        return Err<GpuKernel, string>(err);
-    }
-    _gpu_push(self);
-    WGPUComputePipelineDescriptor pd = WGPUComputePipelineDescriptor{compute: WGPUComputeState{module: k.module, entryPoint: gpu_str(entry)}};
-    k.pipeline = wgpuDeviceCreateComputePipeline(self.device, &pd);
-    _gpu_drop_module(&k.module);
-    if (k.pipeline != null) {
-        k.layout = wgpuComputePipelineGetBindGroupLayout(k.pipeline, 0);
-        _gpu_counts.compute_pipelines++;
-    }
-    err = _gpu_pop(self, "pipeline");
-    if (err != null) {
-        GpuKernel_release(&k);
-        return Err<GpuKernel, string>(err);
-    }
-    return Ok<GpuKernel, string>(k);
-}
-
-// Binds the whole of b to @binding(binding) of group 0, for the next dispatches.
-void GpuKernel_bind(*GpuKernel self, uint32 binding, *GpuBuffer b) {
-    WGPUBindGroupEntry e = WGPUBindGroupEntry{binding: binding, buffer: b.handle, size: b.size};
-    for (i in 0..self.entries.size) {
-        if (self.entries.data[i].binding == binding) {
-            self.entries.data[i] = e;
-            return;
-        }
-    }
-    List_push(&self.entries, e);
-}
-
-// Runs x * y * z workgroups. The work runs on the GPU after the call returns;
-// read() and wait() wait for it.
-Result<int, string> GpuKernel_dispatch(*GpuKernel self, uint32 x, uint32 y, uint32 z) {
-    *Gpu g = &self.gpu;
-    _gpu_push(g);
-    WGPUBindGroupDescriptor bd = WGPUBindGroupDescriptor{layout: self.layout, entryCount: (uint64)self.entries.size, entries: self.entries.data};
-    WGPUBindGroup group = wgpuDeviceCreateBindGroup(g.device, &bd);
-    WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(g.device, null);
-    WGPUComputePassEncoder pass = wgpuCommandEncoderBeginComputePass(enc, null);
-    wgpuComputePassEncoderSetPipeline(pass, self.pipeline);
-    wgpuComputePassEncoderSetBindGroup(pass, 0, group, 0, null);
-    wgpuComputePassEncoderDispatchWorkgroups(pass, x, y, z);
-    wgpuComputePassEncoderEnd(pass);
-    WGPUCommandBuffer cmd = wgpuCommandEncoderFinish(enc, null);
-    wgpuQueueSubmit(g.queue, 1, &cmd);
-    wgpuCommandBufferRelease(cmd);
-    wgpuComputePassEncoderRelease(pass);
-    wgpuCommandEncoderRelease(enc);
-    if (group != null) wgpuBindGroupRelease(group);
-    string err = _gpu_pop(g, "dispatch");
-    if (err != null) return Err<int, string>(err);
-    return Ok<int, string>(0);
-}
-
-// Releases the pipeline, its layout and shader module, and the list of bindings (not the
-// bound buffers).
-void GpuKernel_release(*GpuKernel self) {
-    if (self.layout != null) wgpuBindGroupLayoutRelease(self.layout);
-    if (self.pipeline != null) {
-        wgpuComputePipelineRelease(self.pipeline);
-        _gpu_counts.compute_pipelines--;
-    }
-    _gpu_drop_module(&self.module);
-    List_free(&self.entries);
-    self.layout = null;
-    self.pipeline = null;
-}
-
+import "_core/kernel.esk";
 import "_core/cache.esk";

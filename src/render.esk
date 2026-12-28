@@ -263,6 +263,7 @@ struct GpuPipelineDesc {
     uint32 samples;
     *GpuColorTarget targets;
     uint32 target_count;
+    WGPUFrontFace front_face;
 }
 
 // A render pipeline made by Gpu_pipeline: the pipeline and the group 0
@@ -406,7 +407,9 @@ struct GpuReadback {
 }
 
 // view_format, when set (GpuSurface_configure_with), is a second format the
-// frames are also seen through: the sRGB or linear twin of format.
+// frames are also seen through: the sRGB or linear twin of format. configured is false
+// while the surface has no size (before configure, or after configure(0, 0)): it has no
+// frames then. present_mode is what GpuSurface_set_present_mode chose.
 struct GpuSurface {
     Gpu gpu;
     WGPUSurface handle;
@@ -414,14 +417,20 @@ struct GpuSurface {
     uint32 width;
     uint32 height;
     WGPUTextureFormat view_format;
+    bool configured;
+    WGPUPresentMode present_mode;
+    // the frame given out and not presented yet (its id is 0 when there is none)
+    GpuFrame _open;
+    uint64 _frames;
 }
 
 // A frame to draw into: view in the surface's format and, when the surface
-// has a view_format, alt_view in that one (null otherwise).
+// has a view_format, alt_view in that one (null otherwise). id counts the surface's frames.
 struct GpuFrame {
     WGPUTexture texture;
     WGPUTextureView view;
     WGPUTextureView alt_view;
+    uint64 id;
 }
 
 // A vertex buffer holding a copy of bytes bytes at data, laid out as the pipeline's
@@ -442,4 +451,5 @@ Result<GpuBuffer, string> Gpu_indices(*Gpu self, *uint32 data, uint64 count) {
 import "_render/texture.esk";
 import "_render/pipeline.esk";
 import "_render/pass.esk";
+import "_render/surface.esk";
 import "_render/timer.esk";

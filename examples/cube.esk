@@ -3,6 +3,7 @@
 import <io>;
 import <mem>;
 import <libc>;
+import <time>;
 import <gpu>;
 import <gpu/math>;
 import <gpu/window>;
@@ -113,8 +114,9 @@ Result<int, string> run(int max_frames) {
         mvp = proj * view * quat_axis_angle(Vec3{0.4, 1.0, 0.2}, t).to_mat4();
         ub.write(0, &mvp, sizeof(Mat4));
         Result<GpuFrame, string> fr = surface.frame();
+        // a minimized window has nothing to draw into
         if (!fr.ok) {
-            surface.configure(surface.width, surface.height);
+            time_sleep_ms(16);
             continue;
         }
         GpuFrame frame = fr.value;

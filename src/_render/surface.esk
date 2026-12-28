@@ -1,0 +1,248 @@
+// _render/surface.esk: surfaces and their frames (part of render.esk, which imports it in order after the ones before it)
+
+Result<GpuSurface, string> _gpu_surface(*Gpu self, *WGPUChainedStruct source) {
+    WGPUSurfaceDescriptor d = WGPUSurfaceDescriptor{nextInChain: source};
+    WGPUSurface s = wgpuInstanceCreateSurface(self.instance, &d);
+    if (s == null) return Err<GpuSurface, string>(_gpu_fail("surface", null));
+    WGPUSurfaceCapabilities caps;
+    wgpuSurfaceGetCapabilities(s, self.adapter, &caps);
+    if (caps.formatCount == 0) {
+        wgpuSurfaceCapabilitiesFreeMembers(caps);
+        wgpuSurfaceRelease(s);
+        return Err<GpuSurface, string>(_gpu_fail("surface: this GPU cannot draw to the window", null));
+    }
+    WGPUTextureFormat format = caps.formats[0];
+    for (i in 0..caps.formatCount) {
+        if (caps.formats[i] == WGPUTextureFormat_BGRA8Unorm || caps.formats[i] == WGPUTextureFormat_RGBA8Unorm) {
+            format = caps.formats[i];
+            break;
+        }
+    }
+    wgpuSurfaceCapabilitiesFreeMembers(caps);
+    return Ok<GpuSurface, string>(GpuSurface{gpu: *self, handle: s, format: format});
+}
+
+#ifdef __EMSCRIPTEN__
+extern int emscripten_get_canvas_element_size(string target, *int width, *int height);
+extern int emscripten_request_animation_frame(*void callback, *void user_data);
+
+bool _gpu_on_animation_frame(double time, *void u) {
+    *(*int)u = 1;
+    return false;
+}
+
+Result<GpuSurface, string> _gpu_native_only(string what) {
+    String_clear(&_gpu_err);
+    String_appendf(&_gpu_err, "%s: not in a browser (use Gpu_surface_canvas)", what);
+    return Err<GpuSurface, string>(_gpu_err.data);
+}
+#endif
+
+// A surface over a CAMetalLayer (macOS, iOS).
+Result<GpuSurface, string> Gpu_surface_metal(*Gpu self, *void layer) {
+#ifdef __EMSCRIPTEN__
+    return _gpu_native_only("surface_metal");
+#else
+    WGPUSurfaceSourceMetalLayer src = WGPUSurfaceSourceMetalLayer{chain: WGPUChainedStruct{null, WGPUSType_SurfaceSourceMetalLayer}, layer: layer};
+    return _gpu_surface(self, (*WGPUChainedStruct)&src);
+#endif
+}
+
+// A surface over an X11 window (display is the Display*).
+Result<GpuSurface, string> Gpu_surface_x11(*Gpu self, *void display, uint64 window) {
+#ifdef __EMSCRIPTEN__
+    return _gpu_native_only("surface_x11");
+#else
+    WGPUSurfaceSourceXlibWindow src = WGPUSurfaceSourceXlibWindow{chain: WGPUChainedStruct{null, WGPUSType_SurfaceSourceXlibWindow}, display: display, window: window};
+    return _gpu_surface(self, (*WGPUChainedStruct)&src);
+#endif
+}
+
+// A surface over a Wayland wl_surface (display is the wl_display*).
+Result<GpuSurface, string> Gpu_surface_wayland(*Gpu self, *void display, *void surface) {
+#ifdef __EMSCRIPTEN__
+    return _gpu_native_only("surface_wayland");
+#else
+    WGPUSurfaceSourceWaylandSurface src = WGPUSurfaceSourceWaylandSurface{chain: WGPUChainedStruct{null, WGPUSType_SurfaceSourceWaylandSurface}, display: display, surface: surface};
+    return _gpu_surface(self, (*WGPUChainedStruct)&src);
+#endif
+}
+
+// A surface over a Win32 window.
+Result<GpuSurface, string> Gpu_surface_win32(*Gpu self, *void hinstance, *void hwnd) {
+#ifdef __EMSCRIPTEN__
+    return _gpu_native_only("surface_win32");
+#else
+    WGPUSurfaceSourceWindowsHWND src = WGPUSurfaceSourceWindowsHWND{chain: WGPUChainedStruct{null, WGPUSType_SurfaceSourceWindowsHWND}, hinstance: hinstance, hwnd: hwnd};
+    return _gpu_surface(self, (*WGPUChainedStruct)&src);
+#endif
+}
+
+// A surface over an Android ANativeWindow*.
+Result<GpuSurface, string> Gpu_surface_android(*Gpu self, *void window) {
+#ifdef __EMSCRIPTEN__
+    return _gpu_native_only("surface_android");
+#else
+    WGPUSurfaceSourceAndroidNativeWindow src = WGPUSurfaceSourceAndroidNativeWindow{chain: WGPUChainedStruct{null, WGPUSType_SurfaceSourceAndroidNativeWindow}, window: window};
+    return _gpu_surface(self, (*WGPUChainedStruct)&src);
+#endif
+}
+
+// A surface over an HTML canvas in a browser, found by a CSS selector such as "#canvas",
+// and configured to the canvas's size in pixels (its width and height attributes).
+// Fails outside a browser (wasm32-unknown-emscripten). docs/web.md has the build flags.
+Result<GpuSurface, string> Gpu_surface_canvas(*Gpu self, string selector) {
+#ifdef __EMSCRIPTEN__
+    WGPUEmscriptenSurfaceSourceCanvasHTMLSelector src = WGPUEmscriptenSurfaceSourceCanvasHTMLSelector{
+        chain: WGPUChainedStruct{null, WGPUSType_EmscriptenSurfaceSourceCanvasHTMLSelector}, selector: gpu_str(selector)};
+    GpuSurface s = _gpu_surface(self, (*WGPUChainedStruct)&src)?;
+    int w = 0;
+    int h = 0;
+    emscripten_get_canvas_element_size(selector, &w, &h);
+    GpuSurface_configure(&s, (uint32)(w > 0 ? w : 300), (uint32)(h > 0 ? h : 150));
+    return Ok<GpuSurface, string>(s);
+#else
+    return Err<GpuSurface, string>(_gpu_fail("surface_canvas: only in a browser (wasm32-unknown-emscripten)", null));
+#endif
+}
+
+// Sets the size of the surface's frames, in pixels; call it again when the
+// window is resized. A size of 0 (a minimized window) leaves the surface without frames
+// until the next call, and a size over the GPU's largest texture is cut to it. A frame not
+// presented yet is dropped.
+void GpuSurface_configure(*GpuSurface self, uint32 width, uint32 height) {
+    if (self.handle == null) return;
+    _gpu_drop_frame(self);
+    uint32 most = self.gpu.state.max_texture;
+    if (most > 0 && width > most) width = most;
+    if (most > 0 && height > most) height = most;
+    self.width = width;
+    self.height = height;
+    if (width == 0 || height == 0) {
+        if (self.configured) wgpuSurfaceUnconfigure(self.handle);
+        self.configured = false;
+        return;
+    }
+    WGPUSurfaceConfiguration c = WGPUSurfaceConfiguration{device: self.gpu.device, format: self.format,
+        usage: WGPUTextureUsage_RenderAttachment, width: width, height: height,
+        alphaMode: WGPUCompositeAlphaMode_Auto, presentMode: self.present_mode != 0 ? self.present_mode : WGPUPresentMode_Fifo};
+    if (self.view_format != WGPUTextureFormat_Undefined) {
+        c.viewFormatCount = 1;
+        c.viewFormats = &self.view_format;
+    }
+    wgpuSurfaceConfigure(self.handle, &c);
+    self.configured = true;
+}
+
+// How frames wait for the display: WGPUPresentMode_Fifo, the default, shows one each
+// refresh; _Mailbox shows the newest without tearing and does not hold the program back;
+// _Immediate shows it at once and may tear. Returns false, changing nothing, when the
+// surface does not have mode. It takes effect at once.
+bool GpuSurface_set_present_mode(*GpuSurface self, WGPUPresentMode mode) {
+    if (self.handle == null) return false;
+    WGPUSurfaceCapabilities caps;
+    wgpuSurfaceGetCapabilities(self.handle, self.gpu.adapter, &caps);
+    bool has = mode == WGPUPresentMode_Fifo;
+    for (i in 0..caps.presentModeCount) {
+        if (caps.presentModes[i] == mode) has = true;
+    }
+    wgpuSurfaceCapabilitiesFreeMembers(caps);
+    if (!has) return false;
+    self.present_mode = mode;
+    if (self.configured) GpuSurface_configure(self, self.width, self.height);
+    return true;
+}
+
+// GpuSurface_configure with a second view format for the frames, the sRGB or
+// linear twin of the surface's format (gpu_srgb_format(surface.format)): each
+// frame then has alt_view, so a frame can draw a scene through the sRGB view
+// and an interface through the linear one. Later configure() calls keep it.
+// Whether a surface can take view formats depends on the platform: Metal can,
+// Vulkan needs VK_KHR_swapchain_mutable_format.
+void GpuSurface_configure_with(*GpuSurface self, uint32 width, uint32 height, WGPUTextureFormat view_format) {
+    self.view_format = view_format;
+    GpuSurface_configure(self, width, height);
+}
+
+// Releases the frame given out, when it was not presented: the GPU drops it, and the
+// surface can give another.
+void _gpu_drop_frame(*GpuSurface self) {
+    GpuFrame f = self._open;
+    self._open = GpuFrame{};
+    if (f.id == 0) return;
+    if (f.alt_view != null) wgpuTextureViewRelease(f.alt_view);
+    wgpuTextureViewRelease(f.view);
+    wgpuTextureRelease(f.texture);
+}
+
+// The next frame to draw into, for GpuSurface_present or GpuSurface_drop. An error means
+// there is no frame to draw this time (the surface has no size, or its window is hidden or
+// changing): skip the drawing and ask again at the next one. A surface that went out of
+// date is configured again here. A frame that was neither presented nor dropped, as
+// after an early return, is dropped.
+Result<GpuFrame, string> GpuSurface_frame(*GpuSurface self) {
+    if (self.handle == null || !self.configured) return Err<GpuFrame, string>(_gpu_fail("surface frame: the surface has no size", null));
+    _gpu_drop_frame(self);
+    WGPUSurfaceTexture st;
+    for (attempt in 0..2) {
+        st = WGPUSurfaceTexture{};
+        wgpuSurfaceGetCurrentTexture(self.handle, &st);
+        if (st.status == WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal || st.status == WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal) break;
+        if (st.texture != null) wgpuTextureRelease(st.texture);
+        st.texture = null;
+        if (st.status != WGPUSurfaceGetCurrentTextureStatus_Outdated && st.status != WGPUSurfaceGetCurrentTextureStatus_Lost) break;
+        if (attempt == 0) GpuSurface_configure(self, self.width, self.height);
+    }
+    if (st.texture == null) {
+        String_clear(&_gpu_err);
+        String_appendf(&_gpu_err, "surface frame unavailable (status %d)", (int)st.status);
+        return Err<GpuFrame, string>(_gpu_err.data);
+    }
+    self._frames++;
+    GpuFrame f = GpuFrame{st.texture, wgpuTextureCreateView(st.texture, null), null, self._frames};
+    if (self.view_format != WGPUTextureFormat_Undefined) {
+        WGPUTextureViewDescriptor vd = WGPUTextureViewDescriptor{format: self.view_format, dimension: WGPUTextureViewDimension_2D,
+            mipLevelCount: 1, arrayLayerCount: 1, aspect: WGPUTextureAspect_All};
+        f.alt_view = wgpuTextureCreateView(st.texture, &vd);
+    }
+    self._open = f;
+    return Ok<GpuFrame, string>(f);
+}
+
+// Gives frame back without showing it; does nothing when it was already presented or
+// dropped.
+void GpuSurface_drop(*GpuSurface self, *GpuFrame frame) {
+    if (frame.id != 0 && frame.id == self._open.id) _gpu_drop_frame(self);
+}
+
+// Shows the frame and releases it; does nothing with a frame that was already presented or
+// dropped. In a browser the canvas shows it at the next display
+// refresh: present releases the frame and suspends the program until the browser's
+// next animation frame, which keeps a frame loop at the display's rate.
+void GpuSurface_present(*GpuSurface self, *GpuFrame frame) {
+    if (frame.id == 0 || frame.id != self._open.id) return;
+#ifndef __EMSCRIPTEN__
+    wgpuSurfacePresent(self.handle);
+#endif
+    _gpu_drop_frame(self);
+#ifdef __EMSCRIPTEN__
+    int shown = 0;
+    emscripten_request_animation_frame((*void)_gpu_on_animation_frame, &shown);
+    for (i in 0..1000) {
+        if (shown != 0) break;
+        emscripten_sleep(1);
+    }
+#endif
+}
+
+// Unconfigures and releases the surface, dropping a frame not presented yet; a second call
+// does nothing.
+void GpuSurface_release(*GpuSurface self) {
+    if (self.handle != null) {
+        _gpu_drop_frame(self);
+        if (self.configured) wgpuSurfaceUnconfigure(self.handle);
+        wgpuSurfaceRelease(self.handle);
+    }
+    self.configured = false;
+    self.handle = null;
+}

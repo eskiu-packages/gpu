@@ -2,6 +2,7 @@
 // --frames N quits after N frames.
 import <io>;
 import <libc>;
+import <time>;
 import <gpu>;
 import <gpu/window>;
 
@@ -44,8 +45,9 @@ Result<int, string> run(int max_frames) {
         uniforms[1] = (float)surface.height / (float)surface.width;
         ub.write(0, &uniforms, sizeof(uniforms));
         Result<GpuFrame, string> fr = surface.frame();
+        // a minimized window has nothing to draw into
         if (!fr.ok) {
-            surface.configure(surface.width, surface.height);
+            time_sleep_ms(16);
             continue;
         }
         GpuFrame frame = fr.value;

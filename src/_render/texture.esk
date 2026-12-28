@@ -50,6 +50,7 @@ Result<GpuTexture, string> Gpu_texture_with(*Gpu self, *GpuTextureDesc d) {
     if (d.cube) dim = layers > 6 ? WGPUTextureViewDimension_CubeArray : WGPUTextureViewDimension_Cube;
     else if (layers > 1 || d.array) dim = WGPUTextureViewDimension_2DArray;
     _gpu_push(self);
+    wgpuDevicePushErrorScope(self.device, WGPUErrorFilter_OutOfMemory);
     WGPUTextureDescriptor td = WGPUTextureDescriptor{usage: usage, dimension: WGPUTextureDimension_2D,
         size: WGPUExtent3D{d.width, d.height, layers}, format: format, mipLevelCount: mips, sampleCount: samples,
         viewFormatCount: (uint64)d.view_format_count, viewFormats: d.view_formats};
@@ -60,7 +61,7 @@ Result<GpuTexture, string> Gpu_texture_with(*Gpu self, *GpuTextureDesc d) {
             arrayLayerCount: layers, aspect: WGPUTextureAspect_All};
         v = wgpuTextureCreateView(t, &vd);
     }
-    string err = _gpu_pop(self, "texture");
+    string err = _gpu_pop_memory(self, "texture");
     GpuTexture tex = GpuTexture{*self, t, v, format, d.width, d.height, mips, samples, layers, dim, usage};
     if (t != null) _gpu_count_texture(&tex, 1);
     if (err != null || t == null) {

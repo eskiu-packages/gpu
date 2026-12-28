@@ -154,7 +154,7 @@ Result<GpuPipeline, string> Gpu_pipeline(*Gpu self, *GpuPipelineDesc d) {
     WGPURenderPipelineDescriptor rd = WGPURenderPipelineDescriptor{layout: p.pipeline_layout,
         vertex: WGPUVertexState{module: p.module, entryPoint: gpu_str(d.vertex), bufferCount: (uint64)nbuf, buffers: &vb[0]},
         primitive: WGPUPrimitiveState{topology: d.topology != 0 ? d.topology : WGPUPrimitiveTopology_TriangleList,
-            frontFace: WGPUFrontFace_CCW, cullMode: d.cull != 0 ? d.cull : WGPUCullMode_None},
+            frontFace: d.front_face != 0 ? d.front_face : WGPUFrontFace_CCW, cullMode: d.cull != 0 ? d.cull : WGPUCullMode_None},
         multisample: WGPUMultisampleState{count: d.samples != 0 ? d.samples : (uint32)1, mask: 0xFFFFFFFF},
         fragment: &frag};
     if (d.fragment == null) rd.fragment = null;

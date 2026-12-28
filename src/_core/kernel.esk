@@ -1,0 +1,92 @@
+// _core/kernel.esk: compute kernels (part of core.esk, which imports it in order after the ones before it)
+
+WGPUShaderModule _gpu_module(*Gpu g, string wgsl) {
+    WGPUShaderSourceWGSL src = WGPUShaderSourceWGSL{chain: WGPUChainedStruct{null, WGPUSType_ShaderSourceWGSL}, code: gpu_str(wgsl)};
+    WGPUShaderModuleDescriptor md = WGPUShaderModuleDescriptor{nextInChain: (*WGPUChainedStruct)&src};
+    return wgpuDeviceCreateShaderModule(g.device, &md);
+}
+
+// Releases *module once its pipeline is made (or failed): the pipeline does not need it, and
+// a parsed shader holds up to a megabyte.
+void _gpu_drop_module(*WGPUShaderModule module) {
+    if (*module != null) wgpuShaderModuleRelease(*module);
+    *module = null;
+}
+
+// A compute kernel: the function entry of the WGSL source, with the layout
+// of its bind group 0 taken from the shader.
+Result<GpuKernel, string> Gpu_kernel(*Gpu self, string wgsl, string entry) {
+    GpuKernel k;
+    k.gpu = *self;
+    _gpu_push(self);
+    k.module = _gpu_module(self, wgsl);
+    string err = _gpu_pop(self, "shader");
+    if (err != null) {
+        GpuKernel_release(&k);
+        return Err<GpuKernel, string>(err);
+    }
+    _gpu_push(self);
+    WGPUComputePipelineDescriptor pd = WGPUComputePipelineDescriptor{compute: WGPUComputeState{module: k.module, entryPoint: gpu_str(entry)}};
+    k.pipeline = wgpuDeviceCreateComputePipeline(self.device, &pd);
+    _gpu_drop_module(&k.module);
+    if (k.pipeline != null) {
+        k.layout = wgpuComputePipelineGetBindGroupLayout(k.pipeline, 0);
+        _gpu_counts.compute_pipelines++;
+    }
+    err = _gpu_pop(self, "pipeline");
+    if (err != null) {
+        GpuKernel_release(&k);
+        return Err<GpuKernel, string>(err);
+    }
+    return Ok<GpuKernel, string>(k);
+}
+
+// Binds the whole of b to @binding(binding) of group 0, for the next dispatches.
+void GpuKernel_bind(*GpuKernel self, uint32 binding, *GpuBuffer b) {
+    WGPUBindGroupEntry e = WGPUBindGroupEntry{binding: binding, buffer: b.handle, size: b.size};
+    for (i in 0..self.entries.size) {
+        if (self.entries.data[i].binding == binding) {
+            self.entries.data[i] = e;
+            return;
+        }
+    }
+    List_push(&self.entries, e);
+}
+
+// Runs x * y * z workgroups. The work runs on the GPU after the call returns;
+// read() and wait() wait for it.
+Result<int, string> GpuKernel_dispatch(*GpuKernel self, uint32 x, uint32 y, uint32 z) {
+    *Gpu g = &self.gpu;
+    _gpu_push(g);
+    WGPUBindGroupDescriptor bd = WGPUBindGroupDescriptor{layout: self.layout, entryCount: (uint64)self.entries.size, entries: self.entries.data};
+    WGPUBindGroup group = wgpuDeviceCreateBindGroup(g.device, &bd);
+    WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(g.device, null);
+    WGPUComputePassEncoder pass = wgpuCommandEncoderBeginComputePass(enc, null);
+    wgpuComputePassEncoderSetPipeline(pass, self.pipeline);
+    wgpuComputePassEncoderSetBindGroup(pass, 0, group, 0, null);
+    wgpuComputePassEncoderDispatchWorkgroups(pass, x, y, z);
+    wgpuComputePassEncoderEnd(pass);
+    WGPUCommandBuffer cmd = wgpuCommandEncoderFinish(enc, null);
+    wgpuQueueSubmit(g.queue, 1, &cmd);
+    wgpuCommandBufferRelease(cmd);
+    wgpuComputePassEncoderRelease(pass);
+    wgpuCommandEncoderRelease(enc);
+    if (group != null) wgpuBindGroupRelease(group);
+    string err = _gpu_pop(g, "dispatch");
+    if (err != null) return Err<int, string>(err);
+    return Ok<int, string>(0);
+}
+
+// Releases the pipeline, its layout and shader module, and the list of bindings (not the
+// bound buffers).
+void GpuKernel_release(*GpuKernel self) {
+    if (self.layout != null) wgpuBindGroupLayoutRelease(self.layout);
+    if (self.pipeline != null) {
+        wgpuComputePipelineRelease(self.pipeline);
+        _gpu_counts.compute_pipelines--;
+    }
+    _gpu_drop_module(&self.module);
+    List_free(&self.entries);
+    self.layout = null;
+    self.pipeline = null;
+}
