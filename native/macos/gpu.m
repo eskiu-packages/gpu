@@ -169,20 +169,29 @@ UI_NATIVE_SETUP(gpu) {
                                                        handler:^NSEvent *(NSEvent *event) {
         EskiuGpuView *view = liveView;
         if (!view || event.window != view.window) return event;
-        if ([event.window.firstResponder isKindOfClass:NSText.class]) return event;
+        BOOL typing = [event.window.firstResponder isKindOfClass:NSText.class];
+        // A key that went down before the text field or Command took over still comes up.
+        if (typing && event.type != NSEventTypeKeyUp) return event;
         if (event.type == NSEventTypeFlagsChanged) {
+            // AppKit gives no key up while Command is down.
+            if ((event.keyCode == 55 || event.keyCode == 54) && (event.modifierFlags & NSEventModifierFlagCommand)) ui_native_emit("gpu", "blur");
             if (event.keyCode == 56 || event.keyCode == 60) {
                 BOOL down = (event.modifierFlags & NSEventModifierFlagShift) != 0;
                 ui_native_emit("gpu", down ? "key down shift" : "key up shift");
             }
             return event;
         }
-        if (event.modifierFlags & NSEventModifierFlagCommand) return event;
+        if ((event.modifierFlags & NSEventModifierFlagCommand) && event.type != NSEventTypeKeyUp) return event;
         NSString *name = gpu_key_name(event);
         if (!name) return event;
         if (event.type == NSEventTypeKeyDown && event.isARepeat) return nil;
         NSString *payload = [NSString stringWithFormat:@"key %@ %@", event.type == NSEventTypeKeyDown ? @"down" : @"up", name];
         ui_native_emit("gpu", payload.UTF8String);
-        return [name isEqualToString:@"escape"] ? event : nil;
+        return typing || [name isEqualToString:@"escape"] ? event : nil;
+    }];
+    // Another window or app has the keyboard: the keys held are released.
+    [NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidResignKeyNotification object:nil queue:nil
+                                                usingBlock:^(NSNotification *note) {
+        if (liveView && note.object == liveView.window) ui_native_emit("gpu", "blur");
     }];
 }

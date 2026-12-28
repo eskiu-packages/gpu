@@ -322,6 +322,15 @@ static void key_released(GtkEventControllerKey *controller, guint keyval, guint 
     on_key(controller, keyval, keycode, state, NULL);
 }
 
+// Another window has the keyboard: the keys held are released.
+static void active_changed(GObject *window, GParamSpec *spec, gpointer data) {
+    (void)spec;
+    (void)data;
+    if (gtk_window_is_active(GTK_WINDOW(window))) return;
+    memset(held, 0, sizeof held);
+    if (live) ui_native_emit("gpu", "blur");
+}
+
 // The window's key controller, added once per window, in the capture phase (ahead of the
 // focused widget).
 static void watch_window(GtkWidget *area) {
@@ -333,6 +342,7 @@ static void watch_window(GtkWidget *area) {
     g_signal_connect(keys, "key-released", G_CALLBACK(key_released), NULL);
     gtk_widget_add_controller(GTK_WIDGET(root), keys);
     g_object_set_data(G_OBJECT(root), "eskiu-gpu-keys", keys);
+    if (GTK_IS_WINDOW(root)) g_signal_connect(root, "notify::is-active", G_CALLBACK(active_changed), NULL);
 }
 
 static void realized(GtkWidget *area, gpointer data) {

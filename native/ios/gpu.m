@@ -1,5 +1,6 @@
 // <gpu/ui> on iOS: a UIView backed by CAMetalLayer for NativeView("gpu"). Its touches go on
-// the "gpu" channel as "touch TIME_MS COUNT (ID PHASE X Y)..." (<gpu/touch>).
+// the "gpu" channel as "touch TIME_MS COUNT (ID PHASE X Y)..." (<gpu/touch>), with
+// "resize W H" for its size and "destroy" when it leaves the window.
 #import <QuartzCore/CAMetalLayer.h>
 #import "ui_native.h"
 
@@ -25,7 +26,12 @@ static __weak EskiuGpuView *liveView;
         [self updateDrawableSize];
     } else {
         [self.touchIds removeAllObjects];
-        if (liveView == self) liveView = nil;
+        self.pixelWidth = 0;
+        self.pixelHeight = 0;
+        if (liveView == self) {
+            liveView = nil;
+            ui_native_emit("gpu", "destroy");
+        }
     }
 }
 

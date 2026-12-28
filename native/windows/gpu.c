@@ -66,25 +66,49 @@ static void gpu_view_key(WPARAM key, LPARAM lp, int down) {
     ui_native_emit("gpu", payload);
 }
 
+// The buttons down, bit 0 the left one and bit 1 the right.
+static int gpu_buttons;
+
+static void gpu_view_button(HWND view, LPARAM lp, int ident, int down) {
+    if (down) {
+        SetFocus(view);
+        SetCapture(view);
+        gpu_buttons |= 1 << ident;
+        gpu_view_touch(lp, ident, 0);
+        return;
+    }
+    if (!(gpu_buttons & (1 << ident))) return;
+    gpu_buttons &= ~(1 << ident);
+    gpu_view_touch(lp, ident, 2);
+    if (!gpu_buttons) ReleaseCapture();
+}
+
+// Another window took the mouse: the buttons down are cancelled.
+static void gpu_view_uncapture(HWND view) {
+    POINT at;
+    GetCursorPos(&at);
+    ScreenToClient(view, &at);
+    int down = gpu_buttons;
+    gpu_buttons = 0;
+    for (int i = 0; i < 2; i++)
+        if (down & (1 << i)) gpu_view_touch(MAKELPARAM(at.x, at.y), i, 3);
+}
+
 static LRESULT CALLBACK gpu_view_proc(HWND view, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_SIZE: gpu_view_resize(view); return 0;
     case WM_ERASEBKGND: return 1;
     case WM_PAINT: ValidateRect(view, NULL); return 0;
-    case WM_LBUTTONDOWN: SetFocus(view); SetCapture(view); gpu_view_touch(lp, 0, 0); return 0;
-    case WM_RBUTTONDOWN: SetFocus(view); SetCapture(view); gpu_view_touch(lp, 1, 0); return 0;
+    case WM_LBUTTONDOWN: gpu_view_button(view, lp, 0, 1); return 0;
+    case WM_RBUTTONDOWN: gpu_view_button(view, lp, 1, 1); return 0;
     case WM_MOUSEMOVE:
-        if (wp & MK_LBUTTON) gpu_view_touch(lp, 0, 1);
-        if (wp & MK_RBUTTON) gpu_view_touch(lp, 1, 1);
+        if (gpu_buttons & 1) gpu_view_touch(lp, 0, 1);
+        if (gpu_buttons & 2) gpu_view_touch(lp, 1, 1);
         return 0;
-    case WM_LBUTTONUP:
-        gpu_view_touch(lp, 0, 2);
-        if (!(wp & MK_RBUTTON)) ReleaseCapture();
-        return 0;
-    case WM_RBUTTONUP:
-        gpu_view_touch(lp, 1, 2);
-        if (!(wp & MK_LBUTTON)) ReleaseCapture();
-        return 0;
+    case WM_LBUTTONUP: gpu_view_button(view, lp, 0, 0); return 0;
+    case WM_RBUTTONUP: gpu_view_button(view, lp, 1, 0); return 0;
+    case WM_CAPTURECHANGED: if ((HWND)lp != view) gpu_view_uncapture(view); return 0;
+    case WM_KILLFOCUS: ui_native_emit("gpu", "blur"); return 0;
     case WM_GETDLGCODE: return DLGC_WANTALLKEYS | DLGC_WANTARROWS | DLGC_WANTTAB;
     case WM_KEYDOWN: case WM_SYSKEYDOWN: gpu_view_key(wp, lp, 1); return 0;
     case WM_KEYUP: case WM_SYSKEYUP: gpu_view_key(wp, lp, 0); return 0;

@@ -182,17 +182,53 @@ bool gpu_key_parse(string payload, *GpuKey out) {
     return out.name[0] != 0;
 }
 
+// The keys down, so they can be released when the keyboard goes elsewhere.
 struct _GpuKeyHandler {
     fn(GpuKey)->void handler;
+    List<String> held;
+}
+
+int _gpu_ui_held(*_GpuKeyHandler self, string name) {
+    for (i in 0..self.held.size) {
+        if (strcmp(self.held.data[i].data, name) == 0) return i;
+    }
+    return -1;
+}
+
+// Hands key to the handler: a key already down goes down no more, and one that is not down
+// does not come up.
+void _gpu_ui_key(*_GpuKeyHandler self, GpuKey key) {
+    int at = _gpu_ui_held(self, key.name);
+    if (key.down == (at >= 0)) return;
+    if (key.down) {
+        String name;
+        String_append(&name, key.name);
+        List_push(&self.held, name);
+    } else {
+        String_free(&self.held.data[at]);
+        self.held.data[at] = self.held.data[self.held.size - 1];
+        self.held.size--;
+    }
+    self.handler(key);
+}
+
+// Every key down comes up: the window or the view lost the keyboard.
+void _gpu_ui_release_keys(*_GpuKeyHandler self) {
+    while (self.held.size > 0) {
+        self.held.size--;
+        String name = self.held.data[self.held.size];
+        self.handler(GpuKey{false, name.data});
+        String_free(&name);
+    }
 }
 
 void _gpu_ui_release_key(escaping fn(GpuKey)->void handler) {
     free_closure(handler);
 }
 
-// Calls on_key with each key that goes down or up while a GpuView is mounted (macOS and
-// Windows; the mobile hosts have no keyboard of their own). A text field being typed in keeps
-// its keys.
+// Calls on_key with each key that goes down or up while a GpuView is mounted (macOS,
+// Windows and Linux; the mobile hosts have no keyboard of their own). A text field being typed
+// in keeps its keys. When the window loses the keyboard, the keys down come up.
 void use_gpu_keys(escaping fn(GpuKey)->void on_key) {
     static int tag;
     *Slot slot = ui_slot(10, &tag);
@@ -202,6 +238,8 @@ void use_gpu_keys(escaping fn(GpuKey)->void on_key) {
         slot.data = held;
         slot.dispose = void() {
             _gpu_ui_release_key(held.handler);
+            for (i in 0..held.held.size) String_free(&held.held.data[i]);
+            List_free(&held.held);
             free(held);
         };
     } else {
@@ -210,7 +248,8 @@ void use_gpu_keys(escaping fn(GpuKey)->void on_key) {
     held.handler = on_key;
     use_native_event("gpu", void(string payload) {
         GpuKey key;
-        if (gpu_key_parse(payload, &key)) held.handler(key);
+        if (gpu_key_parse(payload, &key)) _gpu_ui_key(held, key);
+        else if (payload != null && (strcmp(payload, "blur") == 0 || strcmp(payload, "destroy") == 0)) _gpu_ui_release_keys(held);
     });
 }
 
