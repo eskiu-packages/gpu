@@ -2,3 +2,5 @@
 assets/eskiu-gpu-post*.png
 .DS_Store
 /tools/naga-wasm/target/
+/tools/fuzz/build/
+/tools/fuzz/eskiu.lock
