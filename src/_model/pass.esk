@@ -54,6 +54,10 @@ void _gpu_model_refresh(*GpuModel self, *GpuPass pass) {
     WGPUTextureView ibl = self.ibl != null ? self.ibl.specular.view : null;
     WGPUTextureView shadow = self.shadows ? self.shadow_map.view : null;
     if (ibl == self._bound_ibl && shadow == self._bound_shadow) return;
+    if (ibl != null) wgpuTextureViewAddRef(ibl);
+    if (shadow != null) wgpuTextureViewAddRef(shadow);
+    if (self._bound_ibl != null) wgpuTextureViewRelease(self._bound_ibl);
+    if (self._bound_shadow != null) wgpuTextureViewRelease(self._bound_shadow);
     self._bound_ibl = ibl;
     self._bound_shadow = shadow;
     for (i in 0..self.draws.size) {
@@ -74,7 +78,7 @@ void _gpu_model_one(*GpuModel self, *GpuPass pass, _GpuDraw* d, bool shadow, _Gp
     _GpuPrim* pr = &self.prims.data[d.prim];
     if (d.prim != last.prim) {
         wgpuRenderPassEncoderSetVertexBuffer(pass.pass, 0, pr.vertices.handle, 0, pr.vertices.size);
-        wgpuRenderPassEncoderSetIndexBuffer(pass.pass, pr.indices.handle, WGPUIndexFormat_Uint32, 0, pr.indices.size);
+        wgpuRenderPassEncoderSetIndexBuffer(pass.pass, pr.indices.handle, pr.indices.index16 ? WGPUIndexFormat_Uint16 : WGPUIndexFormat_Uint32, 0, pr.indices.size);
         last.prim = d.prim;
     }
     wgpuRenderPassEncoderDrawIndexed(pass.pass, pr.index_count, 1, 0, 0, 0);
@@ -96,11 +100,14 @@ int _gpu_model_depth_cmp(*_GpuDepthKey a, *_GpuDepthKey b) {
 }
 
 // Draws the model into pass (which needs a depth texture) as seen by camera:
-// opaque and masked parts first, then blended parts from back to front.
+// opaque and masked parts first, then blended parts from back to front. A model holds one
+// camera and one pose for each submission: to draw it twice in a frame, from two cameras or in
+// two places, use a pass that is submitted by itself for each, or a second GpuModel of the same
+// Gltf.
 void GpuModel_draw(*GpuModel self, *GpuPass pass, *GpuCamera camera) {
     Mat4 vp = camera.proj * camera.view;
     Vec3 dir = self.light.direction.normalize();
-    float[56] f;
+    float[184] f;
     for (k in 0..16) f[k] = vp.m[k];
     f[16] = camera.eye.x;
     f[17] = camera.eye.y;
@@ -129,7 +136,9 @@ void GpuModel_draw(*GpuModel self, *GpuPass pass, *GpuCamera camera) {
         f[53] = self.ibl.intensity;
         f[54] = GpuIbl_max_lod(self.ibl);
     }
-    self.frame.write(0, &f, sizeof(f));
+    int count = _gpu_model_light_floats(self, &f[56]);
+    f[55] = (float)count;
+    self.frame.write(0, &f, 224 + (uint64)count * 64);
     _gpu_model_refresh(self, pass);
     _GpuModelLast last = _GpuModelLast{-1, -1};
     List<_GpuDepthKey> blended;

@@ -360,10 +360,13 @@ Mat4 mat4_ortho(float left, float right, float bottom, float top, float near, fl
     return r;
 }
 
-// A view matrix for a camera at eye looking at target.
+// A view matrix for a camera at eye looking at target. When it looks along up, another axis
+// takes its place.
 Mat4 mat4_look_at(Vec3 eye, Vec3 target, Vec3 up) {
     Vec3 f = (target - eye).normalize();
-    Vec3 s = f.cross(up).normalize();
+    Vec3 side = f.cross(up);
+    if (side.length() <= 0.000001 * up.length()) side = f.cross(f.y > 0.9 || f.y < -0.9 ? Vec3{0.0, 0.0, -1.0} : Vec3{0.0, 1.0, 0.0});
+    Vec3 s = side.normalize();
     Vec3 u = s.cross(f);
     Mat4 r = mat4_identity();
     r.m[0] = s.x;

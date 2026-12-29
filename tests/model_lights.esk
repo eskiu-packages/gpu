@@ -1,0 +1,176 @@
+// The lights and cameras of <gpu/gltf> and <gpu/model> on tests/data/lights.gltf: three
+// quads of side 2 at the origin (a tilted normal map with and without tangents, and a plain
+// one of normalized 16-bit positions), a spot light at z = 2 and two cameras.
+import <io>;
+import <mem>;
+import <string>;
+import <libc>;
+import <gpu>;
+import <gpu/math>;
+import <gpu/gltf>;
+import <gpu/model>;
+import <gpu/image>;
+import <gpu/ibl>;
+import <gpu/nn>;
+
+int fails = 0;
+
+void check(string what, bool ok) {
+    if (!ok) {
+        printf("FAIL %s\n", what);
+        fails++;
+    }
+}
+
+bool near(float a, float b, float by) {
+    return fabsf(a - b) <= by;
+}
+
+struct Shot {
+    Gpu* gpu;
+    GpuTexture target;
+    GpuTexture depth;
+    *float px;
+}
+
+// Draws only the mesh of node, in linear light, into the shot's 64 x 64 floats.
+Result<int, string> Shot_draw(*Shot self, *GpuModel model, int node, *GpuCamera cam) {
+    for (i in 0..3) model.data.nodes.data[i].hidden = i != node;
+    model.update(mat4_identity());
+    GpuPass pass = self.gpu.pass(self.target.view, GpuColor{0.0, 0.0, 0.0, 1.0}, &self.depth);
+    model.draw(&pass, cam);
+    pass.end()?;
+    uint16[16384] half;
+    self.target.read(&half[0])?;
+    for (i in 0..16384) self.px[i] = _nn_half_to_float(half[i]);
+    return Ok<int, string>(0);
+}
+
+float Shot_red(*Shot self, int x, int y) {
+    return self.px[(y * 64 + x) * 4];
+}
+
+Result<int, string> run() {
+    Gltf g = gltf_load("tests/data/lights.gltf")?;
+    defer g.free();
+    check("one light and two cameras", g.lights.size == 1 && g.cameras.size == 2);
+    GltfLight* l = &g.lights.data[0];
+    check("the spot light", l.node == 3 && l.kind == GLTF_LIGHT_SPOT && l.intensity == 10.0 && l.range == 8.0 && near(l.outer_cone, 0.3, 0.0001)
+        && near(l.color.y, 0.5, 0.0001) && strcmp(l.name.data, "lamp") == 0);
+    check("the cameras", g.cameras.data[0].node == 4 && g.cameras.data[0].far == 0.0 && g.cameras.data[1].orthographic && g.cameras.data[1].xmag == 2.0);
+    GltfPrimitive* quant = &g.meshes.data[2].primitives.data[0];
+    check("bounds of normalized positions", near(quant.min.x, -1.0, 0.001) && near(quant.max.y, 1.0, 0.001));
+
+    Gpu gpu = gpu_open()?;
+    defer gpu.release();
+    Shot shot = Shot{gpu: &gpu};
+    shot.target = gpu.target_with(64, 64, WGPUTextureFormat_RGBA16Float)?;
+    defer shot.target.release();
+    shot.depth = gpu.depth(64, 64)?;
+    defer shot.depth.release();
+    shot.px = alloc<float>(64 * 64 * 4);
+    defer free(shot.px);
+
+    GpuModelOptions mo = GpuModelOptions{format: WGPUTextureFormat_RGBA16Float, file_lights: true};
+    GpuModel model = gpu.model_with(&g, &mo)?;
+    defer model.release();
+    check("every texture loads", model.texture_error.len == 0);
+    model.light.intensity = 0.0;
+    model.light.ambient = Vec3{0.0, 0.0, 0.0};
+    GpuCamera cam;
+    check("no camera 2", !model.file_camera(2, 1.0, &cam));
+    check("camera 0", model.file_camera(0, 1.0, &cam) && near(cam.eye.z, 3.0, 0.0001));
+    shot.draw(&model, 2, &cam)?;
+    // Below the lamp: 10 / 2^2 (1 - (2/8)^4) of light, times 0.96 / pi of white diffuse and
+    // 0.04 / (4 pi) of specular.
+    float want = 2.5 * (1.0 - 1.0 / 256.0) * (0.96 + 0.01) / 3.14159265;
+    printf("  spot light: %.4f (want %.4f), outside its cone %g\n", (double)shot.red(32, 32), (double)want, (double)shot.red(6, 32));
+    check("the spot light's center", near(shot.red(32, 32), want, 0.02));
+    check("nothing outside the cone", shot.red(6, 32) == 0.0 && shot.px[(32 * 64 + 6) * 4 + 3] == 1.0);
+    check("its color", near(shot.px[(32 * 64 + 32) * 4 + 1], want * 0.5, 0.02));
+
+    // The second camera is behind, looking at +Z: the lamp is on the other side.
+    check("camera 1", model.file_camera(1, 1.0, &cam));
+    shot.draw(&model, 2, &cam)?;
+    check("the back is not lit", shot.red(32, 32) == 0.0);
+
+    // A point light of ours behind, on the backs of the quads with a normal map: the two
+    // ways of finding the tangent must agree.
+    List_push(&model.lights, GpuPunctualLight{kind: GPU_LIGHT_POINT, position: Vec3{-2.0, 0.0, -1.0}, color: Vec3{1.0, 1.0, 1.0}, intensity: 10.0});
+    shot.draw(&model, 0, &cam)?;
+    float with = shot.red(32, 32);
+    shot.draw(&model, 1, &cam)?;
+    printf("  normal map on a back face: %.4f with tangents, %.4f without\n", (double)with, (double)shot.red(32, 32));
+    check("a back face's normal map", with > 0.0 && near(with, shot.red(32, 32), 0.01));
+    List_clear(&model.lights);
+
+    // An environment released and made again, over and over: each one lights by itself.
+    HdrBitmap env = HdrBitmap{8, 4, alloc<float>(8 * 4 * 4)};
+    defer env.free();
+    GpuIblOptions io = GpuIblOptions{environment_size: 16, irradiance_size: 4, specular_size: 8, specular_mips: 3,
+        brdf_size: 32, samples: 32, brdf_samples: 256};
+    for (k in 1..9) {
+        for (i in 0..8 * 4 * 4) env.rgba[i] = (float)k;
+        GpuIbl ibl = gpu.ibl(&env, &io)?;
+        model.set_ibl(&ibl);
+        shot.draw(&model, 2, &cam)?;
+        float r = shot.red(32, 32) / (float)k;
+        if (!near(r, 0.97, 0.06)) {
+            printf("FAIL environment %d gives %.3f of its light\n", k, (double)r);
+            fails++;
+        }
+        model.set_ibl(null);
+        ibl.release();
+    }
+
+    mo.max_image_pixels = 0;
+    Gltf broken = gltf_load("tests/data/lights.gltf")?;
+    defer broken.free();
+    broken.images.data[0].len = 20;
+    GpuModel white = gpu.model_with(&broken, &mo)?;
+    defer white.release();
+    check("a texture that does not load is told", strstr(white.texture_error.cstr(), "image 0 (tilt): png") != null);
+    return Ok<int, string>(0);
+}
+
+// Two quads in one pair of buffers, drawn with 16-bit indices, a range and a base vertex.
+Result<int, string> ranges() {
+    Gpu gpu = gpu_open()?;
+    defer gpu.release();
+    GpuTexture target = gpu.target(64, 64)?;
+    defer target.release();
+    GpuVertexLayout layout = GpuVertexLayout{stride: 8};
+    defer layout.release();
+    layout.add(WGPUVertexFormat_Float32x2, 0);
+    GpuPipelineDesc d = GpuPipelineDesc{wgsl: "@vertex fn vs(@location(0) p: vec2<f32>) -> @builtin(position) vec4<f32> { return vec4(p, 0.0, 1.0); }\n@fragment fn fs() -> @location(0) vec4<f32> { return vec4(1.0); }\n",
+        vertex: "vs", fragment: "fs", format: target.format, layout: &layout};
+    GpuPipeline pipe = gpu.pipeline(&d)?;
+    defer pipe.release();
+    float[16] v = {-1.0, -1.0, 0.0, -1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0};
+    GpuBuffer vb = gpu.vertices(&v[0], 64)?;
+    defer vb.release();
+    uint16[9] idx = {7, 7, 7, 0, 1, 2, 0, 2, 3};
+    GpuBuffer ib = gpu.indices16(&idx[0], 9)?;
+    defer ib.release();
+    GpuPass pass = gpu.pass(target.view, GpuColor{0.0, 0.0, 0.0, 1.0}, null);
+    pass.draw_indexed_range(&pipe, &vb, &ib, 3, 6, 4, 0, 1);
+    pass.end()?;
+    uint8[16384] px;
+    target.read(&px[0])?;
+    check("only the second quad", px[(16 * 64 + 48) * 4] == 255 && px[(48 * 64 + 16) * 4] == 0);
+    return Ok<int, string>(0);
+}
+
+int main() {
+    Result<int, string> r = run();
+    if (r.ok) r = ranges();
+    if (!r.ok) {
+        printf("error: %s\n", r.error);
+        return 1;
+    }
+    Mat4 down = mat4_look_at(Vec3{0.0, 5.0, 0.0}, Vec3{0.0, 0.0, 0.0}, Vec3{0.0, 1.0, 0.0});
+    Vec3 p = down.point(Vec3{1.0, 0.0, 0.0});
+    check("looking straight down", near(p.x, 1.0, 0.0001) && near(p.z, -5.0, 0.0001));
+    printf("model lights: %d failures\n", fails);
+    return fails == 0 ? 0 : 1;
+}

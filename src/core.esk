@@ -152,11 +152,13 @@ void _gpu_count_group(int n) {
 }
 
 // A buffer in GPU memory: handle is the WebGPU buffer and size its length in bytes. It
-// keeps a copy of the Gpu that made it, so it must be released before that Gpu is.
+// keeps a copy of the Gpu that made it, so it must be released before that Gpu is. index16
+// says its indices are 16-bit (Gpu_indices16).
 struct GpuBuffer {
     Gpu gpu;
     WGPUBuffer handle;
     uint64 size;
+    bool index16;
 }
 
 // A compute pipeline made by Gpu_kernel: the pipeline, the layout of its bind group 0

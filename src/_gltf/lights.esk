@@ -1,0 +1,72 @@
+// _gltf/lights.esk: the lights and cameras of a file (part of gltf.esk, which imports it in order after the ones before it)
+
+// The definition list[index] of a node's extension or camera, or null.
+*JsonValue _gltf_nth(*JsonValue list, int index) {
+    if (list == null || index < 0) return null;
+    int k = 0;
+    for (*JsonValue c = list.child; c != null; c = c.next) {
+        if (k == index) return c;
+        k++;
+    }
+    return null;
+}
+
+void _gltf_read_light(*Gltf g, *JsonValue def, int node) {
+    GltfLight l;
+    string kind = _gj_str(def, "type");
+    if (kind == null) return;
+    if (strcmp(kind, "directional") == 0) l.kind = GLTF_LIGHT_DIRECTIONAL;
+    else if (strcmp(kind, "point") == 0) l.kind = GLTF_LIGHT_POINT;
+    else if (strcmp(kind, "spot") == 0) l.kind = GLTF_LIGHT_SPOT;
+    else return;
+    _gj_name(def, &l.name);
+    l.node = node;
+    float[3] c = {1.0, 1.0, 1.0};
+    _gj_floats(def, "color", &c[0], 3);
+    l.color = Vec3{c[0], c[1], c[2]};
+    l.intensity = (float)_gj_num(def, "intensity", 1.0);
+    l.range = (float)_gj_num(def, "range", 0.0);
+    *JsonValue spot = _gj(def, "spot");
+    l.inner_cone = (float)_gj_num(spot, "innerConeAngle", 0.0);
+    l.outer_cone = (float)_gj_num(spot, "outerConeAngle", 0.7853981634);
+    List_push(&g.lights, l);
+}
+
+void _gltf_read_camera(*Gltf g, *JsonValue def, int node) {
+    GltfCamera c;
+    string kind = _gj_str(def, "type");
+    if (kind == null) return;
+    c.node = node;
+    if (strcmp(kind, "perspective") == 0) {
+        *JsonValue p = _gj(def, "perspective");
+        c.yfov = (float)_gj_num(p, "yfov", 0.8);
+        c.aspect = (float)_gj_num(p, "aspectRatio", 0.0);
+        c.near = (float)_gj_num(p, "znear", 0.1);
+        c.far = (float)_gj_num(p, "zfar", 0.0);
+    } else if (strcmp(kind, "orthographic") == 0) {
+        *JsonValue o = _gj(def, "orthographic");
+        c.orthographic = true;
+        c.xmag = (float)_gj_num(o, "xmag", 1.0);
+        c.ymag = (float)_gj_num(o, "ymag", 1.0);
+        c.near = (float)_gj_num(o, "znear", 0.0);
+        c.far = (float)_gj_num(o, "zfar", 100.0);
+    } else return;
+    _gj_name(def, &c.name);
+    List_push(&g.cameras, c);
+}
+
+// The lights and cameras that nodes hold, in the nodes' order.
+void _gltf_read_lights(*Gltf g, *JsonValue root) {
+    *JsonValue nodes = _gj_arr(root, "nodes");
+    if (nodes == null) return;
+    *JsonValue lights = _gj_arr(_gj(_gj(root, "extensions"), "KHR_lights_punctual"), "lights");
+    *JsonValue cameras = _gj_arr(root, "cameras");
+    int i = 0;
+    for (*JsonValue n = nodes.child; n != null; n = n.next) {
+        *JsonValue light = _gltf_nth(lights, _gj_int(_gj(_gj(n, "extensions"), "KHR_lights_punctual"), "light", -1));
+        if (light != null) _gltf_read_light(g, light, i);
+        *JsonValue camera = _gltf_nth(cameras, _gj_int(n, "camera", -1));
+        if (camera != null) _gltf_read_camera(g, camera, i);
+        i++;
+    }
+}

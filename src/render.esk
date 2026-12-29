@@ -448,6 +448,19 @@ Result<GpuBuffer, string> Gpu_indices(*Gpu self, *uint32 data, uint64 count) {
     return Ok<GpuBuffer, string>(b);
 }
 
+// An index buffer holding a copy of count uint16 indices, for a mesh of up to 65536 vertices:
+// half the memory of Gpu_indices. The draw calls know it from GpuBuffer.index16.
+Result<GpuBuffer, string> Gpu_indices16(*Gpu self, *uint16 data, uint64 count) {
+    GpuBuffer b = Gpu_buffer(self, (count + 1) / 2 * 4, WGPUBufferUsage_Index | WGPUBufferUsage_CopyDst)?;
+    b.index16 = true;
+    GpuBuffer_write(&b, 0, data, count / 2 * 4);
+    if (count % 2 == 1) {
+        uint16[2] last = {data[count - 1], 0};
+        GpuBuffer_write(&b, (count - 1) * 2, &last[0], 4);
+    }
+    return Ok<GpuBuffer, string>(b);
+}
+
 import "_render/texture.esk";
 import "_render/pipeline.esk";
 import "_render/pass.esk";

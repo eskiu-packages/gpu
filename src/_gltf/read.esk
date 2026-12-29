@@ -16,6 +16,7 @@ string _gltf_read(*Gltf g, *JsonValue root, *uint8 bin, uint64 bin_len, string b
     if (err == null) err = _gltf_read_nodes(g, root);
     if (err == null) err = _gltf_read_skins(g, root);
     if (err == null) err = _gltf_read_animations(g, root);
+    if (err == null) _gltf_read_lights(g, root);
     if (g._decoded > _GLTF_MAX_DECODED) return _gltf_fail("the model takes more than 2 GB", null);
     return err;
 }
@@ -348,6 +349,10 @@ void Gltf_free(*Gltf self) {
     List_free(&self.nodes);
     List_free(&self.skins);
     List_free(&self.animations);
+    for (i in 0..self.lights.size) String_free(&self.lights.data[i].name);
+    for (i in 0..self.cameras.size) String_free(&self.cameras.data[i].name);
+    List_free(&self.lights);
+    List_free(&self.cameras);
     List_free(&self.roots);
     List_free(&self._buffers);
     List_free(&self._views);

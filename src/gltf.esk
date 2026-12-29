@@ -181,6 +181,43 @@ struct GltfNode {
     bool hidden;
 }
 
+// A light a node holds (KHR_lights_punctual), one entry for each node that does. kind is
+// GLTF_LIGHT_DIRECTIONAL, GLTF_LIGHT_POINT or GLTF_LIGHT_SPOT; it shines along the node's -Z
+// from its origin. intensity is in lux for a directional light and in candela for the others;
+// range is where it ends, 0 for never. The cones are angles from the axis in radians: full
+// light inside inner_cone, none outside outer_cone.
+struct GltfLight {
+    String name;
+    int node;
+    int kind;
+    Vec3 color;
+    float intensity;
+    float range;
+    float inner_cone;
+    float outer_cone;
+}
+
+// Light kinds (GltfLight.kind).
+const int GLTF_LIGHT_DIRECTIONAL = 0;
+const int GLTF_LIGHT_POINT = 1;
+const int GLTF_LIGHT_SPOT = 2;
+
+// A camera a node holds, one entry for each node that does. It looks along the node's -Z. A
+// perspective one has yfov (radians) and aspect (0 when the file leaves it to the screen); an
+// orthographic one shows xmag to each side and ymag up and down. far is 0 for a perspective
+// without a far plane.
+struct GltfCamera {
+    String name;
+    int node;
+    bool orthographic;
+    float yfov;
+    float aspect;
+    float xmag;
+    float ymag;
+    float near;
+    float far;
+}
+
 // A skin: joints are node indices, inverse_bind holds one column-major 4x4 matrix (16
 // floats) per joint (identity when the file has none), and skeleton is the root joint node
 // or -1.
@@ -277,6 +314,8 @@ struct Gltf {
     List<GltfNode> nodes;
     List<GltfSkin> skins;
     List<GltfAnimation> animations;
+    List<GltfLight> lights;
+    List<GltfCamera> cameras;
     List<int> roots;
     int material_version;
     List<_GltfBuffer> _buffers;
@@ -437,7 +476,8 @@ string _gltf_check_extensions(*JsonValue root) {
         string e = c.str.data;
         if (strcmp(e, "KHR_mesh_quantization") == 0 || strcmp(e, "KHR_materials_unlit") == 0
             || strcmp(e, "KHR_texture_transform") == 0 || strcmp(e, "KHR_materials_emissive_strength") == 0
-            || strcmp(e, "KHR_node_visibility") == 0 || strcmp(e, "KHR_animation_pointer") == 0) {
+            || strcmp(e, "KHR_node_visibility") == 0 || strcmp(e, "KHR_animation_pointer") == 0
+            || strcmp(e, "KHR_lights_punctual") == 0) {
             continue;
         }
         return _gltf_fail("required extension not supported: ", e);
@@ -546,4 +586,5 @@ int _gltf_ncomp(string t) {
 
 import "_gltf/access.esk";
 import "_gltf/mesh.esk";
+import "_gltf/lights.esk";
 import "_gltf/read.esk";

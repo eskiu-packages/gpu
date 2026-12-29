@@ -60,6 +60,33 @@ struct GpuLight {
     Vec3 ambient;
 }
 
+// The kind of a GpuPunctualLight.
+enum GpuLightKind {
+    GPU_LIGHT_DIRECTIONAL,
+    GPU_LIGHT_POINT,
+    GPU_LIGHT_SPOT
+}
+
+// A light of GpuModel.lights, in world space: a point light shines everywhere from position,
+// a spot light along direction in a cone, and a directional one along direction from far away.
+// A point or spot light falls with the square of the distance, intensity being what arrives at
+// a distance of 1; range is where it ends, 0 for never. The cones are angles from the axis in
+// radians: full light inside inner_cone, none outside outer_cone.
+struct GpuPunctualLight {
+    GpuLightKind kind;
+    Vec3 position;
+    Vec3 direction;
+    Vec3 color;
+    float intensity;
+    float range;
+    float inner_cone;
+    float outer_cone;
+}
+
+// The most lights a draw uses besides GpuModel.light: the first ones of GpuModel.lights, then
+// the file's.
+const int GPU_MODEL_LIGHTS = 8;
+
 struct _GpuDraw {
     int node;
     int mesh;
@@ -131,11 +158,16 @@ enum GpuTone {
 // What Gpu_model_with draws into; the zero of each is what Gpu_model uses:
 // - format: the color target's format.
 // - depth_format: the depth texture's (Depth24Plus).
+// - file_lights: light the model with the lights of its file too (Gltf.lights). GpuModel.light
+//   stays; set its intensity to 0 to leave only the file's.
+// - max_image_pixels: a texture with more pixels is not loaded (268,435,456).
 // - samples: 4 for a multisampled target and depth texture (Gpu_target_msaa), 1 otherwise.
 struct GpuModelOptions {
     WGPUTextureFormat format;
     WGPUTextureFormat depth_format;
     uint32 samples;
+    bool file_lights;
+    int64 max_image_pixels;
 }
 
 // A glTF model on the GPU, made by Gpu_model. data is the Gltf it draws (not owned). light
@@ -148,10 +180,15 @@ struct GpuModelOptions {
 // textures, samplers, buffers and draw list.
 // exposure multiplies the lit color (1 at the start) and tone says how colors past 1 are
 // brought into the screen's range (GpuTone); neither touches unlit materials.
+// lights are point and spot lights of yours, which cast no shadows; change them at any time.
+// texture_error is empty, or says which texture could not be loaded first and why: it draws
+// as if the material did not have it.
 struct GpuModel {
     Gpu gpu;
     *Gltf data;
     GpuLight light;
+    List<GpuPunctualLight> lights;
+    String texture_error;
     GpuBuffer frame;
     List<GpuPipeline> pipelines;
     List<GpuTexture> textures;
@@ -185,7 +222,9 @@ struct GpuModel {
     GpuBindLayout _shadow_layout;
     List<_GpuSkin> _skins;
     *bool _in_scene;
-    // the views the draws' bind groups were made with
+    List<GpuPunctualLight> _file_lights;
+    // the views the draws' bind groups were made with, each held by a reference: another one
+    // could otherwise come to the same address
     WGPUTextureView _bound_ibl;
     WGPUTextureView _bound_shadow;
 }
@@ -255,6 +294,14 @@ GpuSamplerOptions _gpu_gltf_sampler(*GltfSampler s) {
     return o;
 }
 
+// Keeps the first texture that could not be loaded in texture_error; returns fallback.
+int _gpu_model_no_texture(*GpuModel self, int image, string why, int fallback) {
+    if (self.texture_error.len > 0) return fallback;
+    String* name = &self.data.images.data[image].name;
+    String_appendf(&self.texture_error, "image %d (%s): %s", image, name.len > 0 ? name.data : "no name", why);
+    return fallback;
+}
+
 // The model's texture slot for image (decoded on first use), or the fallback
 // slot when the image is missing or does not decode.
 int _gpu_model_texture(*GpuModel self, int image, bool srgb, int fallback) {
@@ -263,27 +310,32 @@ int _gpu_model_texture(*GpuModel self, int image, bool srgb, int fallback) {
         if (self.texture_keys.data[i].image == image && self.texture_keys.data[i].srgb == srgb) return self.texture_keys.data[i].slot;
     }
     GltfImage* img = &self.data.images.data[image];
-    if (img.data == null || img.len == 0) return fallback;
+    if (img.data == null || img.len == 0) return _gpu_model_no_texture(self, image, "its file cannot be read", fallback);
     if (ktx_is_ktx(img.data, img.len)) {
         // a KTX texture goes up as it is, in the file's own format and levels
         Result<Ktx2, string> kd = ktx_decode(img.data, img.len);
-        if (!kd.ok) return fallback;
+        if (!kd.ok) return _gpu_model_no_texture(self, image, kd.error, fallback);
         Ktx2 k = kd.value;
+        if (self._options.max_image_pixels > 0 && (int64)k.width * k.height > self._options.max_image_pixels) {
+            Ktx2_free(&k);
+            return _gpu_model_no_texture(self, image, "too many pixels", fallback);
+        }
         Result<GpuTexture, string> kt = Gpu_ktx2(&self.gpu, &k);
         Ktx2_free(&k);
-        if (!kt.ok) return fallback;
+        if (!kt.ok) return _gpu_model_no_texture(self, image, kt.error, fallback);
         List_push(&self.textures, kt.value);
         int kslot = self.textures.size - 1;
         List_push(&self.texture_keys, _GpuTexKey{image, srgb, kslot});
         return kslot;
     }
-    Result<Bitmap, string> dec = image_decode(img.data, img.len);
-    if (!dec.ok) return fallback;
+    ImageOptions io = ImageOptions{max_pixels: self._options.max_image_pixels};
+    Result<Bitmap, string> dec = image_decode_with(img.data, img.len, &io);
+    if (!dec.ok) return _gpu_model_no_texture(self, image, dec.error, fallback);
     Bitmap pic = dec.value;
     GpuImageOptions o = GpuImageOptions{srgb: srgb, mipmaps: true};
     Result<GpuTexture, string> t = Gpu_image_with(&self.gpu, pic.width, pic.height, pic.rgba, &o);
     Bitmap_free(&pic);
-    if (!t.ok) return fallback;
+    if (!t.ok) return _gpu_model_no_texture(self, image, t.error, fallback);
     List_push(&self.textures, t.value);
     int slot = self.textures.size - 1;
     List_push(&self.texture_keys, _GpuTexKey{image, srgb, slot});
@@ -504,5 +556,15 @@ void _gpu_model_visibility(*GpuModel self) {
     }
 }
 
+// The primitive's indices on the GPU, in 16 bits when its vertices allow it.
+Result<GpuBuffer, string> _gpu_model_indices(*Gpu g, *GltfPrimitive p) {
+    if (p.vertex_count > 65535) return Gpu_indices(g, p.indices, (uint64)p.index_count);
+    *uint16 small = alloc<uint16>((int64)p.index_count + 1);
+    defer free(small);
+    for (i in 0..p.index_count) small[i] = (uint16)p.indices[i];
+    return Gpu_indices16(g, small, (uint64)p.index_count);
+}
+
+import "_model/lights.esk";
 import "_model/draw.esk";
 import "_model/pass.esk";

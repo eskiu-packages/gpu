@@ -1,0 +1,73 @@
+// _model/lights.esk: point and spot lights, and the file's lights and cameras (part of model.esk, which imports it in order after the ones before it)
+
+// The forward and up directions of a node: glTF lights and cameras look along -Z.
+void _gpu_model_axes(*Mat4 m, Vec3* forward, Vec3* up) {
+    *forward = Vec3{-m.m[8], -m.m[9], -m.m[10]}.normalize();
+    *up = Vec3{m.m[4], m.m[5], m.m[6]}.normalize();
+}
+
+// Places the file's lights at the current pose.
+void _gpu_model_place_lights(*GpuModel self) {
+    List_clear(&self._file_lights);
+    if (!self._options.file_lights) return;
+    for (i in 0..self.data.lights.size) {
+        GltfLight* l = &self.data.lights.data[i];
+        if (l.node < 0 || l.node >= self.data.nodes.size || !self.shown[l.node]) continue;
+        Mat4 m = self.transform * self.world[l.node];
+        GpuPunctualLight p;
+        Vec3 up;
+        _gpu_model_axes(&m, &p.direction, &up);
+        p.kind = l.kind == GLTF_LIGHT_DIRECTIONAL ? GPU_LIGHT_DIRECTIONAL : (l.kind == GLTF_LIGHT_SPOT ? GPU_LIGHT_SPOT : GPU_LIGHT_POINT);
+        p.position = Vec3{m.m[12], m.m[13], m.m[14]};
+        p.color = l.color;
+        p.intensity = l.intensity;
+        p.range = l.range;
+        p.inner_cone = l.inner_cone;
+        p.outer_cone = l.outer_cone;
+        List_push(&self._file_lights, p);
+    }
+}
+
+// Writes the lights to out, 16 floats each, and returns how many there are.
+int _gpu_model_light_floats(*GpuModel self, *float out) {
+    int n = 0;
+    for (k in 0..self.lights.size + self._file_lights.size) {
+        if (n == GPU_MODEL_LIGHTS) break;
+        GpuPunctualLight* l = k < self.lights.size ? &self.lights.data[k] : &self._file_lights.data[k - self.lights.size];
+        Vec3 d = l.direction.normalize();
+        float outer = (float)cos((double)l.outer_cone);
+        float inner = (float)cos((double)l.inner_cone);
+        float[16] v = {l.position.x, l.position.y, l.position.z, (float)(int)l.kind,
+            d.x, d.y, d.z, l.range,
+            l.color.x * l.intensity, l.color.y * l.intensity, l.color.z * l.intensity, 0.0,
+            outer, 1.0 / (inner - outer > 0.0001 ? inner - outer : 0.0001), 0.0, 0.0};
+        memcpy(out + n * 16, &v[0], 64);
+        n++;
+    }
+    return n;
+}
+
+// Sets out to the file's camera index (into Gltf.cameras) at the pose of the last update();
+// false when there is no such camera. aspect is the target's width over its height; 0 takes
+// the file's.
+bool GpuModel_file_camera(*GpuModel self, int index, float aspect, GpuCamera* out) {
+    if (index < 0 || index >= self.data.cameras.size) return false;
+    GltfCamera* c = &self.data.cameras.data[index];
+    if (c.node < 0 || c.node >= self.data.nodes.size) return false;
+    Mat4 m = self.transform * self.world[c.node];
+    Vec3 forward;
+    Vec3 up;
+    _gpu_model_axes(&m, &forward, &up);
+    Vec3 eye = Vec3{m.m[12], m.m[13], m.m[14]};
+    out.eye = eye;
+    out.view = mat4_look_at(eye, eye + forward, up);
+    if (c.orthographic) {
+        float x = aspect > 0.0 ? c.ymag * aspect : c.xmag;
+        out.proj = mat4_ortho(-x, x, -c.ymag, c.ymag, c.near, c.far);
+        return true;
+    }
+    if (aspect <= 0.0) aspect = c.aspect > 0.0 ? c.aspect : 1.0;
+    // No far plane: one far enough that depth is the same.
+    out.proj = mat4_perspective(c.yfov, aspect, c.near, c.far > c.near ? c.far : c.near * 10000000.0);
+    return true;
+}

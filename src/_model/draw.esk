@@ -53,7 +53,7 @@ Result<GpuModel, string> Gpu_model_with(*Gpu self, *Gltf data, *GpuModelOptions 
         GpuModel_release(&m);
         return Err<GpuModel, string>(pr.error);
     }
-    Result<GpuBuffer, string> fb = Gpu_uniform(self, null, 224);
+    Result<GpuBuffer, string> fb = Gpu_uniform(self, null, 224 + (uint64)GPU_MODEL_LIGHTS * 64);
     if (!fb.ok) {
         GpuModel_release(&m);
         return Err<GpuModel, string>(fb.error);
@@ -125,7 +125,7 @@ Result<GpuModel, string> Gpu_model_with(*Gpu self, *Gltf data, *GpuModelOptions 
                 *float verts = _gpu_model_vertices(gp);
                 Result<GpuBuffer, string> vb = Gpu_vertices(self, verts, (uint64)gp.vertex_count * _GM_VERTEX_FLOATS * 4);
                 free(verts);
-                Result<GpuBuffer, string> ib = Gpu_indices(self, gp.indices, (uint64)gp.index_count);
+                Result<GpuBuffer, string> ib = _gpu_model_indices(self, gp);
                 if (!vb.ok || !ib.ok) {
                     if (vb.ok) vb.value.release();
                     if (ib.ok) ib.value.release();
@@ -224,6 +224,7 @@ void GpuModel_update(*GpuModel self, Mat4 transform) {
     self.transform = transform;
     Gltf_world(self.data, self.world);
     _gpu_model_visibility(self);
+    _gpu_model_place_lights(self);
     if (self.material_version != self.data.material_version) {
         // Animation pointer channels changed materials: write their uniforms again.
         self.material_version = self.data.material_version;
@@ -507,6 +508,13 @@ void GpuModel_release(*GpuModel self) {
     self.world = null;
     if (self.shown != null) free(self.shown);
     self.shown = null;
+    List_free(&self.lights);
+    List_free(&self._file_lights);
+    String_free(&self.texture_error);
+    if (self._bound_ibl != null) wgpuTextureViewRelease(self._bound_ibl);
+    if (self._bound_shadow != null) wgpuTextureViewRelease(self._bound_shadow);
+    self._bound_ibl = null;
+    self._bound_shadow = null;
 }
 
 // A skin's joint matrices in a GPU buffer, for skinning in your own shader:

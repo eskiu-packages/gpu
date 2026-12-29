@@ -202,9 +202,16 @@ void GpuPass_draw_range(*GpuPass self, *GpuPipeline pipe, *GpuBuffer vertices, u
 // Draws count indices from the uint32 index buffer indices, instances times, with the
 // vertices of vertices (or of the buffers set with set_vertices() when vertices is null).
 void GpuPass_draw_indexed(*GpuPass self, *GpuPipeline pipe, *GpuBuffer vertices, *GpuBuffer indices, uint32 count, uint32 instances) {
+    GpuPass_draw_indexed_range(self, pipe, vertices, indices, 0, count, 0, 0, instances);
+}
+
+// Draws count indices starting at the index first, each plus base_vertex, instances times
+// starting at the instance first_instance: several meshes can share one pair of buffers.
+void GpuPass_draw_indexed_range(*GpuPass self, *GpuPipeline pipe, *GpuBuffer vertices, *GpuBuffer indices, uint32 first, uint32 count,
+    int base_vertex, uint32 first_instance, uint32 instances) {
     _gpu_pass_setup(self, pipe, vertices);
-    wgpuRenderPassEncoderSetIndexBuffer(self.pass, indices.handle, WGPUIndexFormat_Uint32, 0, indices.size);
-    wgpuRenderPassEncoderDrawIndexed(self.pass, count, instances, 0, 0, 0);
+    wgpuRenderPassEncoderSetIndexBuffer(self.pass, indices.handle, indices.index16 ? WGPUIndexFormat_Uint16 : WGPUIndexFormat_Uint32, 0, indices.size);
+    wgpuRenderPassEncoderDrawIndexed(self.pass, count, instances, first, base_vertex, first_instance);
 }
 
 // Ends the pass and submits it; a pass from a GpuEncoder is submitted (and
