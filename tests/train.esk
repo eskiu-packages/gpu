@@ -56,6 +56,56 @@ Result<int, string> gradients(*Gpu gpu) {
     return Ok<int, string>(0);
 }
 
+// A second loss, declared before the one that trains, must not add to the gradients; and the
+// mistakes in a declaration come back from backward() or run().
+Result<int, string> losses(*Gpu gpu) {
+    float[2] xs = {1.0, 2.0};
+    float[2] ts = {3.0, 5.0};
+    float[1] w0 = {0.5};
+    float[2] grads;
+    for (k in 0..2) {
+        NnGraph g = gpu.nn_graph(2)?;
+        defer g.release();
+        NnVar x = g.input(1);
+        NnVar t = g.input(1);
+        NnVar w = g.param(1, 1, 0.0);
+        NnVar y = g.matmul(x, w);
+        if (k == 1) g.mse(y, x);
+        NnVar loss = g.mse(y, t);
+        g.backward(loss)?;
+        g.set_param(w, &w0[0]);
+        g.set_input(x, &xs[0]);
+        g.set_input(t, &ts[0]);
+        g.run()?;
+        NnTensor_read(&g.nodes.data[w.id].grad, &grads[k], 1)?;
+        if (g.backward(loss).ok) {
+            printf("FAIL a second backward()\n");
+            fails++;
+        }
+    }
+    // d/dw of the mean of (x w - t)^2 is the mean of 2 x (x w - t): (-5 - 16) / 2.
+    if (fabsf(grads[0] + 10.5) > 0.001 || fabsf(grads[1] + 10.5) > 0.001) {
+        printf("FAIL gradients with a second loss: %g and %g, want -10.5\n", (double)grads[0], (double)grads[1]);
+        fails++;
+    }
+    for (k in 0..5) {
+        NnGraph g = gpu.nn_graph(4)?;
+        defer g.release();
+        NnVar x = g.input(3);
+        NnVar loss = g.mse(x, x);
+        if (k == 0) g.matmul(x, g.param(4, 2, 0.1));
+        if (k == 1) g.bias(x, g.param(1, 2, 0.1));
+        if (k == 2) g.mse(x, g.input(2));
+        if (k == 3) g.cross_entropy(x, g.input(3));
+        if (k == 4) loss = x;
+        if (g.backward(loss).ok) {
+            printf("FAIL wrong graph %d was accepted\n", k);
+            fails++;
+        }
+    }
+    return Ok<int, string>(0);
+}
+
 Result<int, string> spirals(*Gpu gpu) {
     uint32 n = 512;
     *float xs = alloc<float>((int64)n * 2);
@@ -115,6 +165,7 @@ int main() {
     }
     Gpu gpu = gr.value;
     Result<int, string> r = gradients(&gpu);
+    if (r.ok) r = losses(&gpu);
     if (r.ok) r = spirals(&gpu);
     if (!r.ok) {
         printf("error: %s\n", r.error);

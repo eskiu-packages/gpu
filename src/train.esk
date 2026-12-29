@@ -75,6 +75,8 @@ struct NnGraph {
     uint32 adam_t;
     GpuBuffer adam_params;
     uint64 seed;
+    // the first error of a declaration, which backward() and run() return
+    String err;
 }
 
 // An empty graph for batches of batch examples. Declare its values, then call backward()
@@ -83,11 +85,35 @@ Result<NnGraph, string> Gpu_nn_graph(*Gpu self, uint32 batch) {
     NnGraph g;
     g.gpu = *self;
     g.batch = batch;
-    g.fwd = Gpu_nn_program(self)?;
-    g.step = Gpu_nn_program(self)?;
-    g.scratch = Gpu_nn_tensor(self, 4)?;
     g.seed = 0x9E3779B97F4A7C15;
+    Result<NnProgram, string> fwd = Gpu_nn_program(self);
+    if (fwd.ok) g.fwd = fwd.value;
+    Result<NnProgram, string> step = Gpu_nn_program(self);
+    if (step.ok) g.step = step.value;
+    Result<NnTensor, string> scratch = Gpu_nn_tensor(self, 4);
+    if (scratch.ok) g.scratch = scratch.value;
+    if (!fwd.ok || !step.ok || !scratch.ok) {
+        NnGraph_release(&g);
+        return Err<NnGraph, string>(!fwd.ok ? fwd.error : (!step.ok ? step.error : scratch.error));
+    }
     return Ok<NnGraph, string>(g);
+}
+
+void _nn_graph_fail(*NnGraph self, string msg) {
+    if (self.err.len == 0) String_append(&self.err, msg);
+}
+
+// A tensor of the graph; an empty one, and the error kept, when the GPU has no room for it.
+NnTensor _nn_graph_tensor(*NnGraph self, uint64 count) {
+    Result<NnTensor, string> t = Gpu_nn_tensor(&self.gpu, count);
+    if (t.ok) return t.value;
+    _nn_graph_fail(self, t.error);
+    return NnTensor{};
+}
+
+// Queues count floats into t, when it has a buffer.
+void _nn_graph_write(*NnTensor t, *float data, uint64 count) {
+    if (t.buf.handle != null) GpuBuffer_write(&t.buf, 0, data, count * 4);
 }
 
 NnVar _nn_node(*NnGraph self, int op, int a, int b, uint32 rows, uint32 cols, bool grad) {
@@ -97,9 +123,9 @@ NnVar _nn_node(*NnGraph self, int op, int a, int b, uint32 rows, uint32 cols, bo
     n.b = b;
     n.rows = rows;
     n.cols = cols;
-    n.value = Gpu_nn_tensor(&self.gpu, (uint64)rows * cols).value;
+    n.value = _nn_graph_tensor(self, (uint64)rows * cols);
     n.has_grad = grad;
-    if (grad) n.grad = Gpu_nn_tensor(&self.gpu, (uint64)rows * cols).value;
+    if (grad) n.grad = _nn_graph_tensor(self, (uint64)rows * cols);
     List_push(&self.nodes, n);
     return NnVar{self.nodes.size - 1};
 }
@@ -143,30 +169,33 @@ NnVar NnGraph_param(*NnGraph self, uint32 rows, uint32 cols, float scale) {
     uint64 count = (uint64)rows * cols;
     *float init = alloc<float>((int64)count);
     for (i in 0..count) init[i] = (float)(_nn_gauss(self) * (double)scale);
-    GpuBuffer_write(&n.value.buf, 0, init, count * 4);
+    _nn_graph_write(&n.value, init, count);
     free(init);
-    n.m = Gpu_nn_tensor(&self.gpu, count).value;
-    n.v = Gpu_nn_tensor(&self.gpu, count).value;
+    n.m = _nn_graph_tensor(self, count);
+    n.v = _nn_graph_tensor(self, count);
     return p;
 }
 
 // Sets the parameter's values from rows * cols floats.
 void NnGraph_set_param(*NnGraph self, NnVar p, *float data) {
     _NnNode* n = &self.nodes.data[p.id];
-    GpuBuffer_write(&n.value.buf, 0, data, (uint64)n.rows * n.cols * 4);
+    _nn_graph_write(&n.value, data, (uint64)n.rows * n.cols);
 }
 
 // a (r x k) times b (k x c).
 NnVar NnGraph_matmul(*NnGraph self, NnVar a, NnVar b) {
     _NnNode* na = &self.nodes.data[a.id];
     _NnNode* nb = &self.nodes.data[b.id];
+    if (na.cols != nb.rows) _nn_graph_fail(self, "matmul: the columns of a are not the rows of b");
     return _nn_node(self, _NN_MATMUL, a.id, b.id, na.rows, nb.cols, _nn_grad(self, a.id) || _nn_grad(self, b.id));
 }
 
 // a plus the row vector b (1 x cols) added to every row.
 NnVar NnGraph_bias(*NnGraph self, NnVar a, NnVar b) {
     _NnNode* na = &self.nodes.data[a.id];
-    return _nn_node(self, _NN_BIAS, a.id, b.id, na.rows, na.cols, true);
+    _NnNode* nb = &self.nodes.data[b.id];
+    if (nb.rows != 1 || nb.cols != na.cols) _nn_graph_fail(self, "bias: b is not one row as wide as a");
+    return _nn_node(self, _NN_BIAS, a.id, b.id, na.rows, na.cols, _nn_grad(self, a.id) || _nn_grad(self, b.id));
 }
 
 // max(a, 0), element-wise; same shape as a.
@@ -184,11 +213,17 @@ NnVar NnGraph_tanh(*NnGraph self, NnVar a) {
 // The mean over the batch of the softmax cross-entropy of logits (one row of
 // class scores per example) against labels. A 1 x 1 value.
 NnVar NnGraph_cross_entropy(*NnGraph self, NnVar logits, NnVar labels) {
+    _NnNode* x = &self.nodes.data[logits.id];
+    _NnNode* y = &self.nodes.data[labels.id];
+    if (y.rows != x.rows || y.cols != 1) _nn_graph_fail(self, "cross_entropy: the labels are not one for each row");
     return _nn_node(self, _NN_XENT, logits.id, labels.id, 1, 1, false);
 }
 
 // The mean squared error between a and target (same shape). A 1 x 1 value.
 NnVar NnGraph_mse(*NnGraph self, NnVar a, NnVar target) {
+    _NnNode* x = &self.nodes.data[a.id];
+    _NnNode* t = &self.nodes.data[target.id];
+    if (t.rows != x.rows || t.cols != x.cols) _nn_graph_fail(self, "mse: a and target have different shapes");
     return _nn_node(self, _NN_MSE, a.id, target.id, 1, 1, false);
 }
 
@@ -201,7 +236,7 @@ NnVar NnGraph_mse(*NnGraph self, NnVar a, NnVar target) {
 // example), for the next run.
 void NnGraph_set_input(*NnGraph self, NnVar v, *float data) {
     _NnNode* n = &self.nodes.data[v.id];
-    GpuBuffer_write(&n.value.buf, 0, data, (uint64)n.rows * n.cols * 4);
+    _nn_graph_write(&n.value, data, (uint64)n.rows * n.cols);
 }
 
 // Sets labels v from batch class indices at classes (stored as floats), for the next run.
@@ -209,7 +244,7 @@ void NnGraph_set_labels(*NnGraph self, NnVar v, *int classes) {
     _NnNode* n = &self.nodes.data[v.id];
     *float f = alloc<float>((int64)n.rows);
     for (i in 0..n.rows) f[i] = (float)classes[i];
-    GpuBuffer_write(&n.value.buf, 0, f, (uint64)n.rows * 4);
+    _nn_graph_write(&n.value, f, n.rows);
     free(f);
 }
 
@@ -391,7 +426,7 @@ void _nn_mse(*NnProgram p, int mode, *NnTensor out, *NnTensor a, *NnTensor t, ui
         mode == 1 ? (n + 255) / 256 : (uint32)1, 1, 1);
 }
 
-// Adam (or SGD when beta1 and beta2 are 0): p -= lr * mhat / (sqrt(vhat) + eps),
+// Adam (or SGD when b1 and b2 are 0): p -= lr * mhat / (sqrt(vhat) + eps),
 // with the step count from the step uniform's c.
 void _nn_adam(*NnProgram p, *NnTensor param, *NnTensor grad, *NnTensor m, *NnTensor v, uint32 n, float lr, float b1, float b2,
     float wd) {
@@ -408,7 +443,7 @@ void _nn_adam(*NnProgram p, *NnTensor param, *NnTensor grad, *NnTensor m, *NnTen
         "    let b2 = bitcast<f32>(prm.p3);\n"
         "    let wd = bitcast<f32>(prm.p4);\n"
         "    let gi = g[i] + wd * w[i];\n"
-        "    if (b1 == 0.0) { w[i] -= lr * gi; return; }\n"
+        "    if (b1 == 0.0 && b2 == 0.0) { w[i] -= lr * gi; return; }\n"
         "    let t = f32(step.c);\n"
         "    m[i] = b1 * m[i] + (1.0 - b1) * gi;\n"
         "    v[i] = b2 * v[i] + (1.0 - b2) * gi * gi;\n"
@@ -472,10 +507,17 @@ void _nn_backward_op(*NnGraph self, *NnProgram p, int id) {
     }
 }
 
-// Records the forward pass and, for loss, the backward pass: the training
+// Records the forward pass and, for loss (a cross_entropy or an mse), the backward pass: the
+// training
 // program then computes every parameter's gradient. The forward program
-// (forward()) is recorded as well, for evaluation.
+// (forward()) is recorded as well, for evaluation. Other losses of the graph are computed but
+// do not train it. Call it once; it fails with the first error of a declaration, such as
+// shapes that do not match.
 Result<int, string> NnGraph_backward(*NnGraph self, NnVar loss) {
+    if (self.err.len > 0) return Err<int, string>(self.err.data);
+    if (self.built) return Err<int, string>("call backward() once");
+    int kind = self.nodes.data[loss.id].op;
+    if (kind != _NN_XENT && kind != _NN_MSE) return Err<int, string>("backward: the loss must be a cross_entropy or an mse");
     for (i in 0..self.nodes.size) _nn_forward_op(self, &self.fwd, i);
     for (i in 0..self.nodes.size) {
         _NnNode* n = &self.nodes.data[i];
@@ -484,6 +526,8 @@ Result<int, string> NnGraph_backward(*NnGraph self, NnVar loss) {
     for (i in 0..self.nodes.size) _nn_forward_op(self, &self.step, i);
     for (k in 0..loss.id + 1) {
         int i = loss.id - k;
+        int op = self.nodes.data[i].op;
+        if ((op == _NN_XENT || op == _NN_MSE) && i != loss.id) continue;
         _nn_backward_op(self, &self.step, i);
     }
     self.built = true;
@@ -497,8 +541,12 @@ void NnGraph_adam(*NnGraph self, float lr) {
 
 // Appends an Adam update of every parameter with learning rate lr, the given betas and an
 // L2 weight decay (weight_decay times the parameter added to its gradient; 0 for none).
-// Call it once, after backward().
+// Call it once, after backward(). With both betas 0 it is plain gradient descent.
 void NnGraph_adam_with(*NnGraph self, float lr, float beta1, float beta2, float weight_decay) {
+    if (!self.built) {
+        _nn_graph_fail(self, "call backward() before the optimizer");
+        return;
+    }
     for (i in 0..self.nodes.size) {
         _NnNode* n = &self.nodes.data[i];
         if (n.op != _NN_PARAM) continue;
@@ -513,6 +561,7 @@ void NnGraph_sgd(*NnGraph self, float lr) {
 
 // One training step: forward, backward and the optimizer update.
 Result<int, string> NnGraph_run(*NnGraph self) {
+    if (self.err.len > 0) return Err<int, string>(self.err.data);
     if (!self.built) return Err<int, string>("call backward() before run()");
     self.adam_t++;
     self.step.step_values[2] = self.adam_t;
@@ -541,4 +590,5 @@ void NnGraph_release(*NnGraph self) {
     }
     NnTensor_release(&self.scratch);
     List_free(&self.nodes);
+    String_free(&self.err);
 }

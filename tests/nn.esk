@@ -169,6 +169,20 @@ Result<int, string> run() {
     ao.read(got, (uint64)dim)?;
     close_to("attention", got, want, dim, 0.0001);
     pa.release();
+
+    // Shapes the kernels cannot run come back from run().
+    for (k in 0..4) {
+        NnProgram bad = gpu.nn_program()?;
+        if (k == 0) bad.matvec(&ao, &tk, &tq, 2, 6);
+        if (k == 1) bad.matvec_at(&ao, 0, 0, &tk, 2, &tq, 2, 4);
+        if (k == 2) bad.attention(&ao, &tq, &tk, &tv, 0, (uint32)heads, (uint32)heads, (uint32)hs, 4097);
+        if (k == 3) bad.attention(&ao, &tq, &tk, &tv, 0, 3, 2, (uint32)hs, (uint32)seq);
+        if (bad.run().ok) {
+            printf("FAIL shape %d was accepted\n", k);
+            fails++;
+        }
+        bad.release();
+    }
     return Ok<int, string>(fails);
 }
 
