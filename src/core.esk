@@ -34,6 +34,30 @@ struct _GpuWait {
     *void handle;
     String msg;
     uint64 future;
+    // nobody waits any more: the callback frees it
+    bool dropped;
+}
+
+// The result of one request, which its callback fills. On the heap, since a callback may
+// come after the wait for it gave up.
+*_GpuWait _gpu_wait_new() {
+    return alloc<_GpuWait>(1);
+}
+
+// Ends the use of w: frees it now, or leaves that to a callback still on its way.
+void _gpu_wait_free(*_GpuWait w) {
+    if (w.done == 0) {
+        w.dropped = true;
+        return;
+    }
+    String_free(&w.msg);
+    free(w);
+}
+
+// Marks w as answered, at the end of its callback.
+void _gpu_answer(*_GpuWait w) {
+    w.done = 1;
+    if (w.dropped) _gpu_wait_free(w);
 }
 
 #ifdef __EMSCRIPTEN__
@@ -173,7 +197,8 @@ void _gpu_on_adapter(WGPURequestAdapterStatus status, WGPUAdapter adapter, WGPUS
     w.status = status;
     w.handle = adapter;
     _gpu_set_msg(&w.msg, message);
-    w.done = 1;
+    if (w.dropped && adapter != null) wgpuAdapterRelease(adapter);
+    _gpu_answer(w);
 }
 
 void _gpu_on_device(WGPURequestDeviceStatus status, WGPUDevice device, WGPUStringView message, *void u1, *void u2) {
@@ -181,21 +206,22 @@ void _gpu_on_device(WGPURequestDeviceStatus status, WGPUDevice device, WGPUStrin
     w.status = status;
     w.handle = device;
     _gpu_set_msg(&w.msg, message);
-    w.done = 1;
+    if (w.dropped && device != null) wgpuDeviceRelease(device);
+    _gpu_answer(w);
 }
 
 void _gpu_on_scope(WGPUPopErrorScopeStatus status, WGPUErrorType kind, WGPUStringView message, *void u1, *void u2) {
     *_GpuWait w = (*_GpuWait)u1;
     w.status = status == WGPUPopErrorScopeStatus_Success ? kind : WGPUErrorType_Unknown;
     _gpu_set_msg(&w.msg, message);
-    w.done = 1;
+    _gpu_answer(w);
 }
 
 void _gpu_on_map(WGPUMapAsyncStatus status, WGPUStringView message, *void u1, *void u2) {
     *_GpuWait w = (*_GpuWait)u1;
     w.status = status;
     _gpu_set_msg(&w.msg, message);
-    w.done = 1;
+    _gpu_answer(w);
 }
 
 void _gpu_on_uncaptured(*WGPUDevice device, WGPUErrorType kind, WGPUStringView message, *void u1, *void u2) {
@@ -215,7 +241,7 @@ void _gpu_on_lost(*WGPUDevice device, WGPUDeviceLostReason reason, WGPUStringVie
 void _gpu_on_done(WGPUQueueWorkDoneStatus status, WGPUStringView message, *void u1, *void u2) {
     *_GpuWait w = (*_GpuWait)u1;
     w.status = status;
-    w.done = 1;
+    _gpu_answer(w);
 }
 
 // Waits for w's callback. In a browser the program is suspended (JSPI or Asyncify)
@@ -258,16 +284,19 @@ Result<Gpu, string> gpu_open() {
 }
 
 // The adapter for `backend` (WGPUBackendType_Undefined: any) into g.adapter; false with
-// the driver's message in w when there is none.
-bool _gpu_adapter(*Gpu g, WGPUBackendType backend, *_GpuWait w) {
-    w.done = 0;
-    w.handle = null;
-    w.msg.clear();
+// the driver's message in msg when there is none.
+bool _gpu_adapter(*Gpu g, WGPUBackendType backend, String* msg) {
+    *_GpuWait w = _gpu_wait_new();
+    defer _gpu_wait_free(w);
     WGPURequestAdapterOptions opts = WGPURequestAdapterOptions{powerPreference: WGPUPowerPreference_HighPerformance, backendType: backend};
     WGPURequestAdapterCallbackInfo ai = WGPURequestAdapterCallbackInfo{mode: WGPUCallbackMode_AllowSpontaneous, callback: (*void)_gpu_on_adapter, userdata1: w};
     w.future = wgpuInstanceRequestAdapter(g.instance, &opts, ai).id;
     _gpu_wait(g, w);
-    if (w.status != WGPURequestAdapterStatus_Success || w.handle == null) return false;
+    if (w.status != WGPURequestAdapterStatus_Success || w.handle == null) {
+        String_clear(msg);
+        if (w.msg.len > 0) String_append(msg, w.msg.data);
+        return false;
+    }
     g.adapter = (WGPUAdapter)w.handle;
     return true;
 }
@@ -275,8 +304,8 @@ bool _gpu_adapter(*Gpu g, WGPUBackendType backend, *_GpuWait w) {
 #ifdef _WIN32
 // DirectX 12 on a real GPU: it scales a surface smaller than its window, where a Vulkan
 // driver may not. Its software adapter (WARP) does not count, as another backend may have a GPU.
-bool _gpu_adapter_dx12(*Gpu g, *_GpuWait w) {
-    if (!_gpu_adapter(g, WGPUBackendType_D3D12, w)) return false;
+bool _gpu_adapter_dx12(*Gpu g, String* msg) {
+    if (!_gpu_adapter(g, WGPUBackendType_D3D12, msg)) return false;
     WGPUAdapterInfo info;
     wgpuAdapterGetInfo(g.adapter, &info);
     bool real = info.adapterType != WGPUAdapterType_CPU;
@@ -309,21 +338,20 @@ Result<Gpu, string> gpu_open_on(WGPUBackendType backend) {
     g.instance = wgpuCreateInstance(null);
     if (g.instance == null) return Err<Gpu, string>(_gpu_fail("no WebGPU instance", null));
 #endif
-    _GpuWait w;
-    defer String_free(&w.msg);
+    String msg;
+    defer String_free(&msg);
     bool found = false;
 #ifdef _WIN32
-    if (backend == WGPUBackendType_Undefined) found = _gpu_adapter_dx12(&g, &w);
+    if (backend == WGPUBackendType_Undefined) found = _gpu_adapter_dx12(&g, &msg);
 #endif
-    if (!found && !_gpu_adapter(&g, backend, &w)) {
+    if (!found && !_gpu_adapter(&g, backend, &msg)) {
         wgpuInstanceRelease(g.instance);
-        return Err<Gpu, string>(_gpu_fail("no GPU adapter", &w.msg));
+        return Err<Gpu, string>(_gpu_fail("no GPU adapter", &msg));
     }
 #ifdef __EMSCRIPTEN__
     g.webgl2 = emscripten_run_script_int("globalThis.__gpuWebGL2 && __gpuWebGL2.active ? 1 : 0") != 0;
 #endif
     g.state = alloc<_GpuState>(1);
-    w.done = 0;
     // Ask for everything the adapter offers: the WebGPU defaults cap a
     // storage buffer at 128 MB, too little for model weights.
     WGPULimits limits;
@@ -377,9 +405,11 @@ Result<Gpu, string> gpu_open_on(WGPUBackendType backend) {
         requiredFeatures: &features[0], requiredLimits: &limits,
         deviceLostCallbackInfo: WGPUDeviceLostCallbackInfo{mode: WGPUCallbackMode_AllowSpontaneous, callback: (*void)_gpu_on_lost},
         uncapturedErrorCallbackInfo: WGPUUncapturedErrorCallbackInfo{callback: (*void)_gpu_on_uncaptured, userdata1: g.state}};
-    WGPURequestDeviceCallbackInfo di = WGPURequestDeviceCallbackInfo{mode: WGPUCallbackMode_AllowSpontaneous, callback: (*void)_gpu_on_device, userdata1: &w};
+    *_GpuWait w = _gpu_wait_new();
+    defer _gpu_wait_free(w);
+    WGPURequestDeviceCallbackInfo di = WGPURequestDeviceCallbackInfo{mode: WGPUCallbackMode_AllowSpontaneous, callback: (*void)_gpu_on_device, userdata1: w};
     w.future = wgpuAdapterRequestDevice(g.adapter, &dd, di).id;
-    _gpu_wait(&g, &w);
+    _gpu_wait(&g, w);
     if (w.status != WGPURequestDeviceStatus_Success || w.handle == null) {
         wgpuAdapterRelease(g.adapter);
         wgpuInstanceRelease(g.instance);
@@ -456,11 +486,11 @@ void Gpu_name(*Gpu self, String* out) {
 // Blocks until the work submitted so far has finished.
 void Gpu_wait(*Gpu self) {
 #ifdef __EMSCRIPTEN__
-    _GpuWait w;
-    WGPUQueueWorkDoneCallbackInfo ci = WGPUQueueWorkDoneCallbackInfo{mode: WGPUCallbackMode_AllowSpontaneous, callback: (*void)_gpu_on_done, userdata1: &w};
+    *_GpuWait w = _gpu_wait_new();
+    defer _gpu_wait_free(w);
+    WGPUQueueWorkDoneCallbackInfo ci = WGPUQueueWorkDoneCallbackInfo{mode: WGPUCallbackMode_AllowSpontaneous, callback: (*void)_gpu_on_done, userdata1: w};
     w.future = wgpuQueueOnSubmittedWorkDone(self.queue, ci).id;
-    _gpu_wait(self, &w);
-    String_free(&w.msg);
+    _gpu_wait(self, w);
 #else
     wgpuDevicePoll(self.device, 1, null);
 #endif
@@ -473,11 +503,12 @@ void _gpu_push(*Gpu g) {
 // Pops the validation scope pushed by _gpu_push: null when nothing failed,
 // else the message prefixed by what.
 string _gpu_pop(*Gpu g, string what) {
-    _GpuWait w;
-    defer String_free(&w.msg);
-    WGPUPopErrorScopeCallbackInfo pi = WGPUPopErrorScopeCallbackInfo{mode: WGPUCallbackMode_AllowSpontaneous, callback: (*void)_gpu_on_scope, userdata1: &w};
+    *_GpuWait w = _gpu_wait_new();
+    defer _gpu_wait_free(w);
+    WGPUPopErrorScopeCallbackInfo pi = WGPUPopErrorScopeCallbackInfo{mode: WGPUCallbackMode_AllowSpontaneous, callback: (*void)_gpu_on_scope, userdata1: w};
     w.future = wgpuDevicePopErrorScope(g.device, pi).id;
-    _gpu_wait(g, &w);
+    _gpu_wait(g, w);
+    if (w.done == 0) return _gpu_fail(what, null);
     if (w.status == WGPUErrorType_NoError) return null;
     return _gpu_fail(what, &w.msg);
 }
@@ -559,12 +590,12 @@ Result<GpuBuffer, string> _gpu_stage(*GpuBuffer b, uint64 bytes) {
 Result<int, string> GpuBuffer_read_mapped(*GpuBuffer self, *void out, uint64 bytes) {
     *Gpu g = &self.gpu;
     GpuBuffer staging = *self;
-    _GpuWait w;
-    defer String_free(&w.msg);
-    WGPUBufferMapCallbackInfo mi = WGPUBufferMapCallbackInfo{mode: WGPUCallbackMode_AllowSpontaneous, callback: (*void)_gpu_on_map, userdata1: &w};
+    *_GpuWait w = _gpu_wait_new();
+    defer _gpu_wait_free(w);
+    WGPUBufferMapCallbackInfo mi = WGPUBufferMapCallbackInfo{mode: WGPUCallbackMode_AllowSpontaneous, callback: (*void)_gpu_on_map, userdata1: w};
     w.future = wgpuBufferMapAsync(staging.handle, WGPUMapMode_Read, 0, bytes, mi).id;
-    _gpu_wait(g, &w);
-    if (w.status != WGPUMapAsyncStatus_Success) return Err<int, string>(_gpu_fail("read", &w.msg));
+    _gpu_wait(g, w);
+    if (w.done == 0 || w.status != WGPUMapAsyncStatus_Success) return Err<int, string>(_gpu_fail("read", &w.msg));
     memcpy(out, wgpuBufferGetConstMappedRange(staging.handle, 0, bytes), (int64)bytes);
     wgpuBufferUnmap(staging.handle);
     return Ok<int, string>(0);

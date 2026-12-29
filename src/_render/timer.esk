@@ -85,7 +85,7 @@ void _gpu_timer_submitted(*GpuTimer t, bool ok) {
     s.count = t.used;
     s.frame = t.frames;
     t.frames++;
-    s.wait = alloc<_GpuWait>(1);
+    s.wait = _gpu_wait_new();
     WGPUBufferMapCallbackInfo mi = WGPUBufferMapCallbackInfo{mode: WGPUCallbackMode_AllowSpontaneous, callback: (*void)_gpu_on_map, userdata1: s.wait};
     s.wait.future = wgpuBufferMapAsync(s.read.handle, WGPUMapMode_Read, 0, (uint64)s.count * 8, mi).id;
     t.slot = -1;
@@ -115,8 +115,7 @@ void _gpu_timer_take(*GpuTimer t, *_GpuTimerSlot s) {
         }
         wgpuBufferUnmap(s.read.handle);
     }
-    String_free(&s.wait.msg);
-    free(s.wait);
+    _gpu_wait_free(s.wait);
     s.wait = null;
 }
 
@@ -147,6 +146,8 @@ void GpuTimer_release(*GpuTimer self) {
         if (s.wait != null) {
             _gpu_wait(&self.gpu, s.wait);
             if (s.wait.done != 0) _gpu_timer_take(self, s);
+            else _gpu_wait_free(s.wait);
+            s.wait = null;
         }
         s.read.release();
     }

@@ -455,7 +455,7 @@ Result<GpuReadback, string> _gpu_read_start(*GpuTexture self, uint32 layer, uint
         _gpu_count_buffer(-1, staging.size);
         return Err<GpuReadback, string>(err);
     }
-    rb.wait = alloc<_GpuWait>(1);
+    rb.wait = _gpu_wait_new();
     WGPUBufferMapCallbackInfo mi = WGPUBufferMapCallbackInfo{mode: WGPUCallbackMode_AllowSpontaneous, callback: (*void)_gpu_on_map, userdata1: rb.wait};
     rb.wait.future = wgpuBufferMapAsync(rb.staging, WGPUMapMode_Read, 0, (uint64)rb.padded * rb.height, mi).id;
     return Ok<GpuReadback, string>(rb);
@@ -519,8 +519,7 @@ Result<int, string> GpuReadback_take(*GpuReadback self, *void out) {
 void GpuReadback_release(*GpuReadback self) {
     if (self.wait != null) {
         _gpu_wait(&self.gpu, self.wait);
-        String_free(&self.wait.msg);
-        free(self.wait);
+        _gpu_wait_free(self.wait);
     }
     if (self.staging != null) {
         wgpuBufferRelease(self.staging);

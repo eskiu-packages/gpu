@@ -26,8 +26,12 @@ Result<GpuSurface, string> _gpu_surface(*Gpu self, *WGPUChainedStruct source) {
 extern int emscripten_get_canvas_element_size(string target, *int width, *int height);
 extern int emscripten_request_animation_frame(*void callback, *void user_data);
 
+// The animation frames the browser has given. A hidden page gives none, so a callback can
+// come long after the present that asked for it.
+uint32 _gpu_animation_frames;
+
 bool _gpu_on_animation_frame(double time, *void u) {
-    *(*int)u = 1;
+    _gpu_animation_frames++;
     return false;
 }
 
@@ -226,10 +230,10 @@ void GpuSurface_present(*GpuSurface self, *GpuFrame frame) {
 #endif
     _gpu_drop_frame(self);
 #ifdef __EMSCRIPTEN__
-    int shown = 0;
-    emscripten_request_animation_frame((*void)_gpu_on_animation_frame, &shown);
+    uint32 before = _gpu_animation_frames;
+    emscripten_request_animation_frame((*void)_gpu_on_animation_frame, null);
     for (i in 0..1000) {
-        if (shown != 0) break;
+        if (_gpu_animation_frames != before) break;
         emscripten_sleep(1);
     }
 #endif

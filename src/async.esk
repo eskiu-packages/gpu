@@ -32,12 +32,13 @@ async int _gpu_poll_async(*Gpu g, EventLoop* lp, *_GpuWait w, int ms_limit) {
 // Completes with 0 once the work submitted so far has finished, -1 when the
 // queue reports an error or a minute passes.
 async int Gpu_wait_async(*Gpu self, EventLoop* lp) {
-    _GpuWait w;
-    WGPUQueueWorkDoneCallbackInfo ci = WGPUQueueWorkDoneCallbackInfo{mode: WGPUCallbackMode_AllowSpontaneous, callback: (*void)_gpu_on_done, userdata1: &w};
+    *_GpuWait w = _gpu_wait_new();
+    WGPUQueueWorkDoneCallbackInfo ci = WGPUQueueWorkDoneCallbackInfo{mode: WGPUCallbackMode_AllowSpontaneous, callback: (*void)_gpu_on_done, userdata1: w};
     wgpuQueueOnSubmittedWorkDone(self.queue, ci);
-    int ok = await _gpu_poll_async(self, lp, &w, 60000);
-    String_free(&w.msg);
-    return ok == 1 && w.status == WGPUQueueWorkDoneStatus_Success ? 0 : -1;
+    int ok = await _gpu_poll_async(self, lp, w, 60000);
+    int r = ok == 1 && w.status == WGPUQueueWorkDoneStatus_Success ? 0 : -1;
+    _gpu_wait_free(w);
+    return r;
 }
 
 // read() for async code: copies the first bytes bytes of the buffer to out.
@@ -45,10 +46,10 @@ async Result<int, string> GpuBuffer_read_async(*GpuBuffer self, EventLoop* lp, *
     Result<GpuBuffer, string> st = _gpu_stage(self, bytes);
     if (!st.ok) return Err<int, string>(st.error);
     GpuBuffer staging = st.value;
-    _GpuWait w;
-    WGPUBufferMapCallbackInfo mi = WGPUBufferMapCallbackInfo{mode: WGPUCallbackMode_AllowSpontaneous, callback: (*void)_gpu_on_map, userdata1: &w};
+    *_GpuWait w = _gpu_wait_new();
+    WGPUBufferMapCallbackInfo mi = WGPUBufferMapCallbackInfo{mode: WGPUCallbackMode_AllowSpontaneous, callback: (*void)_gpu_on_map, userdata1: w};
     wgpuBufferMapAsync(staging.handle, WGPUMapMode_Read, 0, bytes, mi);
-    int ok = await _gpu_poll_async(&self.gpu, lp, &w, 60000);
+    int ok = await _gpu_poll_async(&self.gpu, lp, w, 60000);
     Result<int, string> r;
     if (ok != 1 || w.status != WGPUMapAsyncStatus_Success) {
         r = Err<int, string>(_gpu_fail("read", &w.msg));
@@ -57,7 +58,7 @@ async Result<int, string> GpuBuffer_read_async(*GpuBuffer self, EventLoop* lp, *
         wgpuBufferUnmap(staging.handle);
         r = Ok<int, string>(0);
     }
-    String_free(&w.msg);
+    _gpu_wait_free(w);
     GpuBuffer_release(&staging);
     return r;
 }
