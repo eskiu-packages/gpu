@@ -1,0 +1,207 @@
+// Damages a sample file in many ways and gives each one to its loader:
+//
+//     gpu_fuzz KIND FILE FROM TO text|bin
+//
+// The case number is printed to stderr before each one, and the same number always makes the
+// same damage. run.py runs it over every sample with AddressSanitizer.
+import <io>;
+import <mem>;
+import <string>;
+import <libc>;
+import <fs>;
+import <gpu/math>;
+import <gpu/gltf>;
+import <gpu/image>;
+import <gpu/ktx2>;
+import <gpu/obj>;
+import <gpu/vrx>;
+import <gpu/gguf>;
+import <gpu/safetensors>;
+import <gpu/model>;
+
+extern int dprintf(int fd, string f, ...);
+uint64 seed;
+uint64 rnd() {
+    seed = seed ^ (seed << 13);
+    seed = seed ^ (seed >> 7);
+    seed = seed ^ (seed << 17);
+    return seed >> 8;
+}
+string[16] NUMS = {"0", "1", "2", "3", "4", "5", "-1", "255", "65535", "65536", "1048576", "4294967295", "4294967296", "18446744073709551000", "1e300", "268435455"};
+uint32[10] ODD = {0, 1, 0xFFFFFFFF, 0x7FFFFFFF, 0x80000000, 0x10000, 0xFFFF, 0x40000000, 255, 0x01000000};
+
+// Writes the right CRC of each PNG chunk again, so that damage reaches the decoder.
+void crcs(*uint8 d, int64 n) {
+    int64 at = 8;
+    while (at + 12 <= n) {
+        uint32 len = (uint32)d[at] << 24 | (uint32)d[at + 1] << 16 | (uint32)d[at + 2] << 8 | (uint32)d[at + 3];
+        if ((int64)len > n - at - 12) return;
+        uint32 c = 0xFFFFFFFF;
+        for (i in 0..(int64)len + 4) {
+            c = c ^ (uint32)d[at + 4 + i];
+            for (k in 0..8) c = (c & 1) != 0 ? (c >> 1) ^ 0xEDB88320 : c >> 1;
+        }
+        c = ~c;
+        *uint8 o = d + at + 8 + (int64)len;
+        o[0] = (uint8)(c >> 24); o[1] = (uint8)(c >> 16); o[2] = (uint8)(c >> 8); o[3] = (uint8)c;
+        at += (int64)len + 12;
+    }
+}
+
+void use(*Gltf g) {
+    if (g.nodes.size > 0) {
+        *Mat4 w = alloc<Mat4>(g.nodes.size);
+        for (a in 0..g.animations.size) { g.animate(a, 0.3); g.animate(a, -1.0); g.animate(a, 1000000.0); }
+        g.world(w);
+        for (s in 0..g.skins.size) {
+            *Mat4 j = alloc<Mat4>(g.skins.data[s].joints.size + 1);
+            Gltf_joint_matrices(g, s, w, j);
+            free(j);
+        }
+        free(w);
+    }
+    Vec3 lo; Vec3 hi;
+    g.bounds(&lo, &hi);
+    for (m in 0..g.meshes.size) {
+        for (p in 0..g.meshes.data[m].primitives.size) {
+            GltfPrimitive* gp = &g.meshes.data[m].primitives.data[p];
+            if (gp.mode == GLTF_TRIANGLES && gp.index_count >= 3 && gp.vertex_count > 0 && gp.vertex_count < 100000) {
+                free(_gpu_model_vertices(gp));
+                if (gp.target_count > 0) free(_gpu_model_morph(gp));
+            }
+        }
+    }
+    g.free();
+}
+
+int main(int argc, **char argv) {
+    string kind = argv[1];
+    string path = argv[2];
+    int from = atoi(argv[3]);
+    int to = atoi(argv[4]);
+    int64 n = 0;
+    *uint8 base = fs_read_all(path, &n);
+    if (base == null) return 2;
+    bool text = strcmp(argv[5], "text") == 0;
+    int ok = 0;
+    ImageOptions io = ImageOptions{max_pixels: 4000000};
+    for (it in from..to) {
+        seed = (uint64)it * 0x9E3779B97F4A7C15 + 12345;
+        for (k in 0..4) rnd();
+        dprintf(2, "%d\n", it);
+        int64 len = n;
+        *uint8 d = alloc<uint8>(n + 65);
+        memcpy(d, base, n);
+        int many = 1 + (int)(rnd() % 4);
+        for (k in 0..many) {
+            int64 at = (int64)(rnd() % (uint64)n);
+            if (rnd() % 2 == 0 && n > 256) at = at % 256;
+            int how = (int)(rnd() % (text ? 6 : 5));
+            if (how == 0) d[at] = (uint8)rnd();
+            else if (how == 1) d[at] = d[at] ^ (uint8)(1 << (rnd() % 8));
+            else if (how == 2 && at + 4 <= n) memcpy(d + at, &ODD[rnd() % 10], 4);
+            else if (how == 3 && rnd() % 4 == 0) len = at;
+            else if (how == 4) {
+                int64 from2 = (int64)(rnd() % (uint64)n);
+                int64 c = (int64)(rnd() % 32);
+                if (from2 + c <= n && at + c <= n) memmove(d + at, d + from2, c);
+            } else if (how == 5) {
+                while (at < n && (d[at] < '0' || d[at] > '9')) at++;
+                while (at < n && d[at] >= '0' && d[at] <= '9') { d[at] = (uint8)('0' + rnd() % 10); at++; if (rnd() % 3 == 0) break; }
+                if (rnd() % 3 == 0 && at < n) d[at - 1] = '-';
+            }
+        }
+        if (text && rnd() % 4 != 0) {
+            // whole numbers of the text for odd ones, inside the first len bytes
+            String t;
+            int left = 1 + (int)(rnd() % 3);
+            int64 i = 0;
+            int64 skip = (int64)(rnd() % (uint64)(n < 4000 ? n : 4000));
+            while (i < len) {
+                bool digit = d[i] >= '0' && d[i] <= '9' && (i == 0 || d[i - 1] == ':' || d[i - 1] == ',' || d[i - 1] == '[' || d[i - 1] == ' ');
+                if (digit && left > 0 && i >= skip) {
+                    while (i < len && ((d[i] >= '0' && d[i] <= '9') || d[i] == '.')) i++;
+                    String_append(&t, NUMS[rnd() % 16]);
+                    left--;
+                    skip = i + (int64)(rnd() % 600);
+                } else {
+                    String_push(&t, (char)d[i]);
+                    i++;
+                }
+            }
+            free(d);
+            len = t.len;
+            d = alloc<uint8>(len + 1);
+            memcpy(d, t.data, len);
+            String_free(&t);
+        }
+        // an exact copy, so that a read past the end is seen
+        *uint8 e = alloc<uint8>(len + (text ? 1 : 0));
+        memcpy(e, d, len);
+        if (text) e[len] = 0;
+        free(d);
+        if (strcmp(kind, "image") == 0 && len > 8 && e[0] == 137) crcs(e, len);
+        uint64 ul = (uint64)len;
+        if (strcmp(kind, "gltf") == 0) {
+            Result<Gltf, string> r = gltf_parse(e, ul, "tests/data");
+            if (r.ok) { ok++; use(&r.value); }
+        } else if (strcmp(kind, "vrx") == 0) {
+            Result<Gltf, string> r = vrx_parse(e, ul, "tests/data");
+            if (r.ok) { ok++; use(&r.value); }
+        } else if (strcmp(kind, "vrxpb") == 0) {
+            Result<Gltf, string> r = _vrx_parse_pb(e, ul, "tests/data");
+            if (r.ok) { ok++; use(&r.value); }
+        } else if (strcmp(kind, "obj") == 0) {
+            Result<Gltf, string> r = obj_parse((string)e, "tests/data");
+            if (r.ok) { ok++; use(&r.value); }
+        } else if (strcmp(kind, "image") == 0) {
+            Result<Bitmap, string> r = image_decode_with(e, ul, &io);
+            image_orientation(e, ul);
+            if (r.ok) { ok++; r.value.free(); }
+        } else if (strcmp(kind, "hdr") == 0) {
+            Result<HdrBitmap, string> r = hdr_decode(e, ul);
+            if (r.ok) { ok++; r.value.free(); }
+        } else if (strcmp(kind, "ktx") == 0) {
+            Result<Ktx2, string> r = ktx_decode(e, ul);
+            if (r.ok) {
+                ok++;
+                Ktx2 k = r.value;
+                int sum = 0;
+                for (l in 0..k.levels) {
+                    uint64 b = k.image_bytes(l);
+                    *uint8 im = k.image(l, k.layers - 1, k.faces - 1);
+                    if (b > 0) sum += im[0] + im[b - 1];
+                }
+                k.free();
+            }
+        } else if (strcmp(kind, "gguf") == 0) {
+            Result<Gguf, string> r = gguf_parse(e, ul);
+            if (r.ok) {
+                ok++;
+                Gguf g = r.value;
+                int sum = 0;
+                for (t in 0..g.tensors.size) {
+                    if (g.tensors.data[t].size > 0) sum += g.tensors.data[t].data[0] + g.tensors.data[t].data[g.tensors.data[t].size - 1];
+                }
+                g.free();
+                continue;
+            }
+        } else if (strcmp(kind, "st") == 0) {
+            Result<Safetensors, string> r = safetensors_parse(e, ul);
+            if (r.ok) {
+                ok++;
+                Safetensors s = r.value;
+                for (t in 0..s.tensors.size) {
+                    *float f = alloc<float>((int64)s.tensors.data[t].count + 1);
+                    if (f != null) s.tensors.data[t].floats(f);
+                    free(f);
+                }
+                s.free();
+                continue;
+            }
+        }
+        free(e);
+    }
+    printf("%s %s: %d cases, %d accepted\n", kind, path, to - from, ok);
+    return 0;
+}

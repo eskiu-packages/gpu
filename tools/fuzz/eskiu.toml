@@ -1,0 +1,7 @@
+[package]
+name = "gpu_fuzz"
+version = "0.1.0"
+main = "src/main.esk"
+
+[deps]
+gpu = { path = "../.." }
