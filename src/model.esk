@@ -329,12 +329,20 @@ int _gpu_model_texture(*GpuModel self, int image, bool srgb, int fallback) {
         return kslot;
     }
     ImageOptions io = ImageOptions{max_pixels: self._options.max_image_pixels};
-    Result<Bitmap, string> dec = image_decode_with(img.data, img.len, &io);
-    if (!dec.ok) return _gpu_model_no_texture(self, image, dec.error, fallback);
-    Bitmap pic = dec.value;
+    // decoded ahead with Gltf_decode_images
+    bool ready = img.pixels.rgba != null;
+    Bitmap pic = img.pixels;
+    if (ready && self._options.max_image_pixels > 0 && (int64)pic.width * pic.height > self._options.max_image_pixels) {
+        return _gpu_model_no_texture(self, image, "too many pixels", fallback);
+    }
+    if (!ready) {
+        Result<Bitmap, string> dec = image_decode_with(img.data, img.len, &io);
+        if (!dec.ok) return _gpu_model_no_texture(self, image, dec.error, fallback);
+        pic = dec.value;
+    }
     GpuImageOptions o = GpuImageOptions{srgb: srgb, mipmaps: true};
     Result<GpuTexture, string> t = Gpu_image_with(&self.gpu, pic.width, pic.height, pic.rgba, &o);
-    Bitmap_free(&pic);
+    if (!ready) Bitmap_free(&pic);
     if (!t.ok) return _gpu_model_no_texture(self, image, t.error, fallback);
     List_push(&self.textures, t.value);
     int slot = self.textures.size - 1;

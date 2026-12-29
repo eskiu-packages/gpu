@@ -139,6 +139,18 @@ Result<int, string> run() {
     expect("bottom right is white", pixel(px, 48, 48), 0xffffff);
     expect("outside is the clear color", pixel(px, 0, 0), 0x000000);
 
+    // Decoded ahead: the file's bytes are not read again.
+    Gltf_decode_images(&quad, 1 << 30);
+    uint8 first = quad.images.data[0].data[0];
+    quad.images.data[0].data[0] = 0;
+    render(&gpu, &quad, 0.0, px, false)?;
+    expect("a picture decoded ahead", pixel(px, 16, 16), 0xff0000);
+    if (quad.images.data[0].pixels.rgba != null) {
+        printf("FAIL the pixels are still held\n");
+        fails++;
+    }
+    quad.images.data[0].data[0] = first;
+
     Gltf strip = gltf_load("tests/data/skin_anim.gltf")?;
     defer strip.free();
     *uint8 bent = alloc<uint8>(64 * 64 * 4);

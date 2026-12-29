@@ -113,6 +113,8 @@ Result<GpuModel, string> Gpu_model_with(*Gpu self, *Gltf data, *GpuModelOptions 
         mat.pipeline = (mat.blend ? 2 : 0) + (gm.double_sided ? 1 : 0);
         List_push(&m.materials, mat);
     }
+    // the GPU has them now
+    for (i in 0..data.images.size) Bitmap_free(&data.images.data[i].pixels);
 
     for (i in 0..data.meshes.size) {
         List_push(&m.prim_start, m.prims.size);

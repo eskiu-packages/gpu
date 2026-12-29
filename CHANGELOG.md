@@ -8,7 +8,7 @@ All notable changes to this package are documented in this file. The format is b
 ### Added
 
 - Models compressed with Draco (`KHR_draco_mesh_compression`). `<gpu/draco>` also decodes a mesh on its own, with `draco_decode`: 240,000 triangles take about 0.08 s (Apple M4 Pro).
-- `Gltf_decode_images`: a model's pictures decoded ahead, on any thread.
+- `Gltf_decode_images`: a model's pictures decoded ahead, on any thread, which `Gpu_model` uses.
 - `Gpu_model_with` and `GpuModelOptions`: a model drawn with another depth format or into a multisampled target. `GpuModel.exposure` and `GpuModel.tone` (`GPU_TONE_NEUTRAL`, `GPU_TONE_ACES`) adjust the lit colors.
 - `GpuPipelineDesc.front_face`.
 - `Gpu_take_error` gives the errors the GPU reports after the call that caused them, and `Gpu_lost` tells that the device is gone.
