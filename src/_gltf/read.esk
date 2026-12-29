@@ -289,6 +289,30 @@ void GltfSkin_free(GltfSkin* s) {
     if (s.inverse_bind != null) free(s.inverse_bind);
 }
 
+// Decodes the images the materials use into their pixels, on any thread, so that whoever puts the
+// model on the GPU does not wait for it. It starts no other once their pixels take max_bytes or
+// more; the images left, and those that do not decode, are tried when they are used.
+void Gltf_decode_images(*Gltf self, int64 max_bytes) {
+    int64 held = 0;
+    for (i in 0..self.materials.size) {
+        *GltfMaterial m = &self.materials.data[i];
+        int[5] refs = {m.base_color_texture.texture, m.metallic_roughness_texture.texture, m.normal_texture.texture,
+            m.occlusion_texture.texture, m.emissive_texture.texture};
+        for (k in 0..5) {
+            if (refs[k] < 0 || refs[k] >= self.textures.size) continue;
+            int image = self.textures.data[refs[k]].image;
+            if (image < 0 || image >= self.images.size) continue;
+            *GltfImage im = &self.images.data[image];
+            if (im.data == null || im.len == 0 || im.pixels.rgba != null) continue;
+            if (held >= max_bytes) return;
+            Result<Bitmap, string> r = image_decode(im.data, im.len);
+            if (!r.ok) continue;
+            im.pixels = r.value;
+            held += (int64)r.value.width * (int64)r.value.height * 4;
+        }
+    }
+}
+
 // Frees everything the model holds: vertex and index arrays, morph targets, images it read
 // or decoded from data URIs, buffers, names and lists. Pointers into the model become
 // invalid.
@@ -318,6 +342,7 @@ void Gltf_free(*Gltf self) {
     for (i in 0..self.images.size) {
         GltfImage* im = &self.images.data[i];
         if (im.owned) free(im.data);
+        Bitmap_free(&im.pixels);
         String_free(&im.name);
         String_free(&im.mime);
     }

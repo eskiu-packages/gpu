@@ -29,6 +29,7 @@ import <url>;
 import <libc>;
 import <gpu/math>;
 import <gpu/draco>;
+import <gpu/image>;
 
 // Alpha modes (GltfMaterial.alpha_mode): opaque, cut out below alpha_cutoff, or blended.
 const int GLTF_OPAQUE = 0;
@@ -143,13 +144,15 @@ struct GltfTexture {
     int sampler;
 }
 
-// An image's encoded bytes and MIME type ("image/png", "image/jpeg").
+// An image's encoded bytes and MIME type ("image/png", "image/jpeg"), and its pixels once
+// Gltf_decode_images read them (rgba null until then, or when it could not).
 struct GltfImage {
     String name;
     String mime;
     *uint8 data;
     uint64 len;
     bool owned;
+    Bitmap pixels;
 }
 
 // Filters and wraps with glTF's (OpenGL's) numbers: 9728 nearest, 9729

@@ -940,10 +940,12 @@ struct GltfImage {
     *uint8 data;
     uint64 len;
     bool owned;
+    Bitmap pixels;
 }
 ```
 
-An image's encoded bytes and MIME type ("image/png", "image/jpeg").
+An image's encoded bytes and MIME type ("image/png", "image/jpeg"), and its pixels once
+Gltf_decode_images read them (rgba null until then, or when it could not).
 
 ### GltfSampler
 
@@ -1215,6 +1217,16 @@ void GltfSkin_free(GltfSkin* s)
 
 Frees the skin's name, joint list and inverse bind matrices. Gltf_free calls it for
 every skin.
+
+### Gltf_decode_images
+
+```eskiu
+void Gltf_decode_images(*Gltf self, int64 max_bytes)
+```
+
+Decodes the images the materials use into their pixels, on any thread, so that whoever puts the
+model on the GPU does not wait for it. It starts no other once their pixels take max_bytes or
+more; the images left, and those that do not decode, are tried when they are used.
 
 ### Gltf_free
 
