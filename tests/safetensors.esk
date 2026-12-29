@@ -34,6 +34,15 @@ Result<int, string> run() {
 
     float[6] w = {1.5, -2.0, 0.25, 8.0, 3.0, -0.5};
     float[2] b = {0.1, 0.2};
+    SafetensorsWriter odd;
+    odd.add("say \"w\"\\1\n", &w[0], 6, 0);
+    odd.save("build/odd_name.safetensors")?;
+    check("a write that fails is an error", !odd.save("build").ok);
+    odd.free();
+    Safetensors on = safetensors_load("build/odd_name.safetensors")?;
+    check("a name with quotes", on.tensor("say \"w\"\\1\n") != null);
+    on.free();
+
     SafetensorsWriter out;
     out.add("w", &w[0], 2, 3);
     out.add("b", &b[0], 2, 0);

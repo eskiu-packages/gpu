@@ -241,8 +241,8 @@ void SafetensorsWriter_add(SafetensorsWriter* self, string name, *float data, ui
 }
 
 // Writes the added tensors to path as F32, in the order they were added, with the header
-// padded to a multiple of 8 bytes. Fails when the file cannot be opened for writing. The
-// writer keeps its entries; free it with free().
+// padded to a multiple of 8 bytes. Fails when the file cannot be written whole (a full
+// disk), and then leaves none at path. The writer keeps its entries; free it with free().
 Result<int, string> SafetensorsWriter_save(SafetensorsWriter* self, string path) {
     String header;
     defer String_free(&header);
@@ -252,7 +252,11 @@ Result<int, string> SafetensorsWriter_save(SafetensorsWriter* self, string path)
         _SafeEntry* e = &self.entries.data[i];
         uint64 count = e.cols == 0 ? e.rows : e.rows * e.cols;
         if (i > 0) String_append(&header, ",");
-        String_appendf(&header, "\"%s\":{\"dtype\":\"F32\",\"shape\":[", e.name.data);
+        Json key;
+        key.raw_str(e.name.data != null ? e.name.data : "");
+        String_append(&header, key.buf.data);
+        String_free(&key.buf);
+        String_append(&header, ":{\"dtype\":\"F32\",\"shape\":[");
         if (e.cols == 0) String_appendf(&header, "%llu", e.rows);
         else String_appendf(&header, "%llu,%llu", e.rows, e.cols);
         String_appendf(&header, "],\"data_offsets\":[%llu,%llu]}", at, at + count * 4);
@@ -263,14 +267,17 @@ Result<int, string> SafetensorsWriter_save(SafetensorsWriter* self, string path)
     *void f = fs_open(path, "wb");
     if (f == null) return Err<int, string>(_st_fail("cannot write ", path));
     uint64 hsize = (uint64)header.len;
-    fs_write(f, (*uint8)&hsize, 8);
-    fs_write(f, (*uint8)header.data, header.len);
+    bool ok = fs_write(f, (*uint8)&hsize, 8) == 8 && fs_write(f, (*uint8)header.data, header.len) == header.len;
     for (i in 0..self.entries.size) {
         _SafeEntry* e = &self.entries.data[i];
         uint64 count = e.cols == 0 ? e.rows : e.rows * e.cols;
-        fs_write(f, (*uint8)e.data, (int64)(count * 4));
+        ok = ok && fs_write(f, (*uint8)e.data, (int64)(count * 4)) == (int64)(count * 4);
     }
-    fs_close(f);
+    if (fclose(f) != 0) ok = false;
+    if (!ok) {
+        fs_remove(path);
+        return Err<int, string>(_st_fail("cannot write ", path));
+    }
     return Ok<int, string>(0);
 }
 

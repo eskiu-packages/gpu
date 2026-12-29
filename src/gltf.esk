@@ -282,6 +282,8 @@ struct Gltf {
     List<_GltfBuffer> _buffers;
     List<_GltfView> _views;
     List<_GltfAccessor> _accessors;
+    // the bytes of the arrays made from the accessors
+    int64 _decoded;
 }
 
 String _gltf_err;
@@ -443,14 +445,16 @@ string _gltf_check_extensions(*JsonValue root) {
     return null;
 }
 
-// Reads the file named by uri (percent-decoded, relative to base_dir).
+// Reads the file named by uri (percent-decoded, relative to base_dir); null when it cannot,
+// or when uri is an absolute path, which glTF does not allow.
 *uint8 _gltf_read_uri(string base_dir, string uri, *uint64 out_len) {
     String rel;
     defer String_free(&rel);
     url_decode(uri, &rel);
     String full;
     defer String_free(&full);
-    if (base_dir != null && base_dir[0] != 0 && path_is_absolute(rel.data) == 0) path_join(&full, base_dir, rel.data);
+    if (rel.len == 0 || path_is_absolute(rel.data) != 0) return null;
+    if (base_dir != null && base_dir[0] != 0) path_join(&full, base_dir, rel.data);
     else String_append(&full, rel.data);
     int64 n = 0;
     *uint8 d = fs_read_all(full.data, &n);

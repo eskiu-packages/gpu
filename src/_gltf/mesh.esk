@@ -43,7 +43,8 @@ string _gltf_read_primitive(*Gltf g, *JsonValue pj, *GltfPrimitive p) {
     p.positions = _gltf_floats(g, pos, 3);
     if (p.positions == null) return _gltf_fail("out of memory for the vertices", null);
     _GltfAccessor* pa = &g._accessors.data[pos];
-    if (pa.has_minmax) {
+    // The file's bounds of a normalized accessor are in its integers, not in the values read.
+    if (pa.has_minmax && !pa.normalized) {
         p.min = Vec3{pa.min[0], pa.min[1], pa.min[2]};
         p.max = Vec3{pa.max[0], pa.max[1], pa.max[2]};
     } else if (p.vertex_count > 0) {
@@ -155,7 +156,7 @@ string _gltf_read_targets(*Gltf g, *JsonValue pj, *GltfPrimitive p) {
             *float* dst = &p.target_positions;
             if (k == 1) dst = &p.target_normals;
             if (k == 2) dst = &p.target_tangents;
-            if (*dst == null) *dst = alloc<float>(per * n + 1);
+            if (*dst == null && _gltf_budget(g, per * n * 4)) *dst = alloc<float>(per * n + 1);
             if (*dst == null) return _gltf_fail("out of memory for the morph targets", null);
             *float src = _gltf_floats(g, ai, 3);
             if (src == null) continue;

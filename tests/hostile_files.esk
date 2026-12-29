@@ -12,6 +12,7 @@ import <gpu/image>;
 import <gpu/safetensors>;
 import <gpu/gguf>;
 import <gpu/vrx>;
+import <gpu/ktx2>;
 
 int fails = 0;
 
@@ -129,6 +130,30 @@ int main() {
     String_append(&j, head);
     String_append(&j, "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"type\":\"VEC3\",\"count\":3},{\"componentType\":5126,\"type\":\"VEC3\",\"count\":2}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1}}]}]}");
     gltf("a NORMAL of another count", j.data, "differs from POSITION");
+
+    // Twelve primitives of 16 million zeros: 2.4 GB of arrays from one line of JSON.
+    String_clear(&j);
+    String_append(&j, head);
+    String_append(&j, "\"accessors\":[{\"componentType\":5126,\"type\":\"VEC3\",\"count\":16777216}],\"meshes\":[{\"primitives\":[");
+    for (i in 0..12) String_append(&j, i > 0 ? ",{\"mode\":0,\"attributes\":{\"POSITION\":0}}" : "{\"mode\":0,\"attributes\":{\"POSITION\":0}}");
+    String_append(&j, "]}]}");
+    gltf("primitives that repeat a large accessor", j.data, "");
+    gltf("an absolute URI", "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":1,\"uri\":\"/etc/hosts\"}]}", "cannot read buffer");
+    gltf("an absolute URI, escaped", "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":1,\"uri\":\"%2Fetc%2Fhosts\"}]}", "cannot read buffer");
+
+    List<uint8> ktx;
+    defer List_free(&ktx);
+    uint8[12] magic = {0xAB, 0x4B, 0x54, 0x58, 0x20, 0x32, 0x30, 0xBB, 0x0D, 0x0A, 0x1A, 0x0A};
+    bytes(&ktx, &magic[0], 12);
+    uint32[9] fields = {131, 1, 0xFFFFFFFF, 0xFFFFFFFF, 0, 0, 1, 1, 0};
+    for (i in 0..9) u32(&ktx, fields[i]);
+    for (i in 0..8) u32(&ktx, 0);
+    u64(&ktx, 104);
+    u64(&ktx, 64);
+    u64(&ktx, 64);
+    for (i in 0..64) List_push(&ktx, 0);
+    Result<Ktx2, string> kr = ktx2_decode(ktx.data, (uint64)ktx.size);
+    rejected("a KTX2 texture 2^32 - 1 wide", kr.ok, kr.error, "too large");
 
     // 65536 weights and 65536 keys: their product is 2^32. The output holds one value a key,
     // so the channel does nothing.

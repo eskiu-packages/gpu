@@ -10,6 +10,16 @@ int _gltf_csize(int ctype) {
 // The most elements of an accessor with no buffer view.
 const uint32 _GLTF_MAX_ZEROS = 0x1000000;
 
+// The most bytes the arrays of one model may take. Many small primitives can name the same
+// large accessor, and each gets its own copy.
+const int64 _GLTF_MAX_DECODED = 0x80000000;
+
+// Counts bytes more of decoded arrays; false when they are too many.
+bool _gltf_budget(*Gltf g, int64 bytes) {
+    g._decoded += bytes;
+    return g._decoded <= _GLTF_MAX_DECODED;
+}
+
 string _gltf_read_accessors(*Gltf g, *JsonValue root) {
     *JsonValue arr = _gj_arr(root, "accessors");
     if (arr == null) return null;
@@ -113,6 +123,7 @@ uint32 _gltf_uint(*uint8 p, int ctype) {
 *float _gltf_floats(*Gltf g, int index, int width) {
     if (index < 0 || index >= g._accessors.size) return null;
     _GltfAccessor* a = &g._accessors.data[index];
+    if (!_gltf_budget(g, (int64)a.count * width * 4)) return null;
     *float out = alloc<float>((int64)a.count * width + 1);
     if (out == null) return null;
     int n = a.ncomp < width ? a.ncomp : width;
@@ -145,6 +156,7 @@ uint32 _gltf_uint(*uint8 p, int ctype) {
     if (index < 0 || index >= g._accessors.size) return null;
     _GltfAccessor* a = &g._accessors.data[index];
     if (a.ctype == 5126 || a.ctype == 5120 || a.ctype == 5122) return null;
+    if (!_gltf_budget(g, (int64)a.count * width * 4)) return null;
     *uint32 out = alloc<uint32>((int64)a.count * width + 1);
     if (out == null) return null;
     int n = a.ncomp < width ? a.ncomp : width;
@@ -478,6 +490,12 @@ string _gltf_read_animations(*Gltf g, *JsonValue root) {
                         smp.times = keys.times;
                         smp.times_shared = true;
                         smp.values = _gltf_floats(g, out, smp.width);
+                        if (smp.times == null || smp.values == null) {
+                            // Freed with the model.
+                            List_push(&anim.samplers, smp);
+                            List_push(&g.animations, anim);
+                            return _gltf_fail("out of memory for an animation", null);
+                        }
                         smp.value_count = _gltf_count(g, out);
                         for (k in 0..smp.count) {
                             if (smp.times[k] > anim.duration) anim.duration = smp.times[k];

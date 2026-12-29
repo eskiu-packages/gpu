@@ -16,6 +16,7 @@ string _gltf_read(*Gltf g, *JsonValue root, *uint8 bin, uint64 bin_len, string b
     if (err == null) err = _gltf_read_nodes(g, root);
     if (err == null) err = _gltf_read_skins(g, root);
     if (err == null) err = _gltf_read_animations(g, root);
+    if (g._decoded > _GLTF_MAX_DECODED) return _gltf_fail("the model takes more than 2 GB", null);
     return err;
 }
 

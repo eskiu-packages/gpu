@@ -101,6 +101,10 @@ uint64 Ktx2_image_bytes(*Ktx2 self, uint32 level) {
     return self.data + self.level_index.data[level].offset + ((uint64)layer * self.faces + face) * n;
 }
 
+// The widest side, and the most layers, a file may name: well over any GPU's limit, and small
+// enough that the size of a level fits in 64 bits.
+const uint32 _KTX_MAX_SIDE = 65536;
+
 // Parses a KTX2 file held in memory; the Ktx2 keeps its own copy of the bytes.
 Result<Ktx2, string> ktx2_decode(*uint8 data, uint64 len) {
     uint8[12] magic = {0xAB, 0x4B, 0x54, 0x58, 0x20, 0x32, 0x30, 0xBB, 0x0D, 0x0A, 0x1A, 0x0A};
@@ -118,6 +122,7 @@ Result<Ktx2, string> ktx2_decode(*uint8 data, uint64 len) {
     if (k.vk_format == 0) return Err<Ktx2, string>("ktx2: no vkFormat (Basis Universal data needs transcoding, which is not supported)");
     if (depth > 1) return Err<Ktx2, string>("ktx2: 3D textures are not supported");
     if (k.width == 0 || k.height == 0) return Err<Ktx2, string>("ktx2: 1D textures are not supported");
+    if (k.width > _KTX_MAX_SIDE || k.height > _KTX_MAX_SIDE || k.layers > _KTX_MAX_SIDE) return Err<Ktx2, string>("ktx2: the texture is too large");
     if (k.faces != 1 && k.faces != 6) return Err<Ktx2, string>("ktx2: bad face count");
     if (k.faces == 6 && k.width != k.height) return Err<Ktx2, string>("ktx2: cube faces are not square");
     if (!ktx2_block(k.vk_format, &k.block_width, &k.block_height, &k.block_bytes)) return Err<Ktx2, string>("ktx2: unsupported vkFormat");
@@ -142,7 +147,11 @@ Result<Ktx2, string> ktx2_decode(*uint8 data, uint64 len) {
         }
         List_push(&k.level_index, l);
     }
-    k.data = alloc<uint8>((int)len);
+    k.data = alloc<uint8>((int64)len);
+    if (k.data == null) {
+        List_free(&k.level_index);
+        return Err<Ktx2, string>("ktx2: out of memory");
+    }
     memcpy((*void)k.data, (*void)data, (int64)len);
     k.size = len;
     return Ok<Ktx2, string>(k);
@@ -219,6 +228,7 @@ Result<Ktx2, string> ktx1_decode(*uint8 data, uint64 len) {
     if (big && type_size > 1) return Err<Ktx2, string>("ktx: big-endian multi-byte texels are not supported");
     if (depth > 1) return Err<Ktx2, string>("ktx: 3D textures are not supported");
     if (k.width == 0 || k.height == 0) return Err<Ktx2, string>("ktx: 1D textures are not supported");
+    if (k.width > _KTX_MAX_SIDE || k.height > _KTX_MAX_SIDE) return Err<Ktx2, string>("ktx: the texture is too large");
     if (k.faces != 1 && k.faces != 6) return Err<Ktx2, string>("ktx: bad face count");
     if (k.faces == 6 && k.width != k.height) return Err<Ktx2, string>("ktx: cube faces are not square");
     k.vk_format = _ktx1_vk(internal, format, type);
