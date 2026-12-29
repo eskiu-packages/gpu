@@ -359,6 +359,8 @@ values. (Metal supports surface view formats; Vulkan needs `VK_KHR_swapchain_mut
 ## Instances, ranges, viewport and scissor
 
 Per-instance data goes in a second vertex buffer, set with `pass.set_vertices(1, &instances)`;
+`pass.draw_indexed_range` draws part of an index buffer with a base vertex, so several meshes can
+share one pair of buffers, and `gpu.indices16` makes one of 16-bit indices, half the size.
 `pass.draw_range(&pipe, &vertices, first, count, first_instance, instances)` draws part of a
 buffer. `pass.set_viewport(x, y, w, h)` and `pass.set_scissor(x, y, w, h)` take pixels from
 the top left.

@@ -47,10 +47,36 @@ model.exposure = 1.2;                 // multiplies the light, 1 at the start
 model.tone = GPU_TONE_NEUTRAL;        // how light past 1 fits the screen
 ```
 
+`max_image_pixels` limits the size of a texture, for files you do not trust. A texture that
+cannot be loaded is left out, and `model.texture_error` says which one and why.
+
 `GPU_TONE_NONE` (the default) cuts colors at 1, `GPU_TONE_NEUTRAL` is Khronos's PBR Neutral and
 `GPU_TONE_ACES` a filmic curve. A float target such as RGBA16Float holds linear light and, with
 `GPU_TONE_NONE`, keeps what is past 1 for a tone mapping pass of your own. Unlit materials
 ignore all three.
+
+### Lights and cameras
+
+`model.lights` holds point, spot and directional lights of yours, besides `model.light`. A draw
+uses up to 8, and they cast no shadows:
+
+```eskiu
+List_push(&model.lights, GpuPunctualLight{kind: GPU_LIGHT_POINT, position: Vec3{0.0, 2.0, 0.0},
+    color: Vec3{1.0, 0.8, 0.6}, intensity: 20.0, range: 10.0});
+```
+
+With `file_lights` in the options the model also uses the lights of its file
+(`KHR_lights_punctual`), which move with their nodes. `model.light` stays on: set its
+`intensity` to 0 to leave only the file's. `model.file_camera(0, aspect, &camera)` gives the
+file's first camera where its node is.
+
+### One pose for each submission
+
+A model holds one camera and one pose for each submission. To draw it twice in a frame, from
+two cameras or in two places, give each its own pass (`gpu.pass`, submitted by `pass.end()`), or
+make a second `GpuModel` of the same `Gltf`.
+
+### What it reads
 
 Only the nodes of the file's default scene are drawn and measured (`Gltf.roots`; every node when
 the file names no scene). To add a node by hand, push its index to `roots` too.
@@ -60,14 +86,16 @@ materials with their textures and samplers, the node hierarchy, skins and animat
 (linear, step and cubic spline), from `.glb` files or `.gltf` files with external or
 embedded buffers. `KHR_mesh_quantization`, `KHR_materials_unlit`,
 `KHR_materials_emissive_strength`, `KHR_texture_transform` (offset, rotation and scale per
-texture, and its `texCoord`), `KHR_node_visibility` (a hidden node hides its descendants) and
-`KHR_animation_pointer` are supported. An animation pointer can drive a node's translation,
+texture, and its `texCoord`), `KHR_node_visibility` (a hidden node hides its descendants),
+`KHR_lights_punctual` and `KHR_animation_pointer` are supported. Buffers and images may be in
+another folder (`../textures/a.png`), but not at an absolute path. A model whose arrays take more
+than 2 GB is an error. An animation pointer can drive a node's translation,
 rotation, scale, weights and visibility, and a material's base color, emissive, metallic,
 roughness and alpha cutoff factors and each texture's offset, rotation and scale; other
 pointers are skipped. `GpuModel_update` writes a material again when an animation changed it
 (`Gltf.material_version`). The renderer shades with glTF's
-metallic-roughness model under one directional light (`model.light`) and a hemisphere
-ambient term. [`examples/model.esk`](../examples/model.esk) is a viewer for glTF and OBJ files: drag to orbit, scroll
+metallic-roughness model under one directional light (`model.light`), the lights above and a
+hemisphere ambient term. [`examples/model.esk`](../examples/model.esk) is a viewer for glTF and OBJ files: drag to orbit, scroll
 to zoom, space pauses the animation.
 
 OBJ files load into the same `Gltf` (`obj_load`, or `model_load` for either kind). Each

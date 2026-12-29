@@ -26,7 +26,8 @@ compute pass per token: matrix-vector products in f32, f16, Q8_0 and Q4_0 (with 
 reductions when the device has them), RMSNorm, rotary embeddings, attention over a KV cache,
 SwiGLU and argmax.
 
-A recorded operation that cannot work, such as one with shapes that do not fit, makes
+A matrix has a multiple of 4 columns (32 when it is quantized), and attention takes up to 4096
+positions. A recorded operation that cannot work, such as one with shapes that do not fit, makes
 `program.run()` return its error and run nothing.
 
 `<gpu/train>` trains networks with automatic differentiation and Adam.
@@ -50,3 +51,6 @@ g.backward(loss)?;   // records the gradients of every operation
 g.adam(0.001);       // and the optimizer step
 // each batch: g.set_input(x, images); g.set_labels(labels, digits); g.run()?;
 ```
+
+Shapes that do not match make `backward()` return an error. A graph may compute other losses to
+read them; only the one given to `backward()` trains it.

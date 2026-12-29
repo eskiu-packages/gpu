@@ -166,11 +166,13 @@ struct GpuBuffer {
     Gpu gpu;
     WGPUBuffer handle;
     uint64 size;
+    bool index16;
 }
 ```
 
 A buffer in GPU memory: handle is the WebGPU buffer and size its length in bytes. It
-keeps a copy of the Gpu that made it, so it must be released before that Gpu is.
+keeps a copy of the Gpu that made it, so it must be released before that Gpu is. index16
+says its indices are 16-bit (Gpu_indices16).
 
 ### GpuKernel
 
@@ -878,6 +880,58 @@ matrix when has_matrix (column-major) else translation, rotation and scale; Gltf
 writes the latter and clears has_matrix. weights are the node's current morph target
 weights, one per target of its mesh.
 
+### GltfLight
+
+```eskiu
+struct GltfLight {
+    String name;
+    int node;
+    int kind;
+    Vec3 color;
+    float intensity;
+    float range;
+    float inner_cone;
+    float outer_cone;
+}
+```
+
+A light a node holds (KHR_lights_punctual), one entry for each node that does. kind is
+GLTF_LIGHT_DIRECTIONAL, GLTF_LIGHT_POINT or GLTF_LIGHT_SPOT; it shines along the node's -Z
+from its origin. intensity is in lux for a directional light and in candela for the others;
+range is where it ends, 0 for never. The cones are angles from the axis in radians: full
+light inside inner_cone, none outside outer_cone.
+
+### GLTF_LIGHT_DIRECTIONAL, GLTF_LIGHT_POINT, GLTF_LIGHT_SPOT
+
+```eskiu
+const int GLTF_LIGHT_DIRECTIONAL = 0;
+const int GLTF_LIGHT_POINT = 1;
+const int GLTF_LIGHT_SPOT = 2;
+```
+
+Light kinds (GltfLight.kind).
+
+### GltfCamera
+
+```eskiu
+struct GltfCamera {
+    String name;
+    int node;
+    bool orthographic;
+    float yfov;
+    float aspect;
+    float xmag;
+    float ymag;
+    float near;
+    float far;
+}
+```
+
+A camera a node holds, one entry for each node that does. It looks along the node's -Z. A
+perspective one has yfov (radians) and aspect (0 when the file leaves it to the screen); an
+orthographic one shows xmag to each side and ymag up and down. far is 0 for a perspective
+without a far plane.
+
 ### GltfSkin
 
 ```eskiu
@@ -960,6 +1014,8 @@ struct Gltf {
     List<GltfNode> nodes;
     List<GltfSkin> skins;
     List<GltfAnimation> animations;
+    List<GltfLight> lights;
+    List<GltfCamera> cameras;
     List<int> roots;
     int material_version;
 }
@@ -1993,7 +2049,8 @@ An orthographic projection of the box from (left, bottom, near) to
 Mat4 mat4_look_at(Vec3 eye, Vec3 target, Vec3 up)
 ```
 
-A view matrix for a camera at eye looking at target.
+A view matrix for a camera at eye looking at target. When it looks along up, another axis
+takes its place.
 
 ### mat4_rotate
 
@@ -2094,6 +2151,48 @@ struct GpuLight {
 direction points from the light toward the scene; ambient is the sky color
 of the hemisphere term (the ground gets a third of it).
 
+### GpuLightKind
+
+```eskiu
+enum GpuLightKind {
+    GPU_LIGHT_DIRECTIONAL,
+    GPU_LIGHT_POINT,
+    GPU_LIGHT_SPOT
+}
+```
+
+The kind of a GpuPunctualLight.
+
+### GpuPunctualLight
+
+```eskiu
+struct GpuPunctualLight {
+    GpuLightKind kind;
+    Vec3 position;
+    Vec3 direction;
+    Vec3 color;
+    float intensity;
+    float range;
+    float inner_cone;
+    float outer_cone;
+}
+```
+
+A light of GpuModel.lights, in world space: a point light shines everywhere from position,
+a spot light along direction in a cone, and a directional one along direction from far away.
+A point or spot light falls with the square of the distance, intensity being what arrives at
+a distance of 1; range is where it ends, 0 for never. The cones are angles from the axis in
+radians: full light inside inner_cone, none outside outer_cone.
+
+### GPU_MODEL_LIGHTS
+
+```eskiu
+const int GPU_MODEL_LIGHTS = 8;
+```
+
+The most lights a draw uses besides GpuModel.light: the first ones of GpuModel.lights, then
+the file's.
+
 ### GpuTone
 
 ```eskiu
@@ -2116,12 +2215,17 @@ struct GpuModelOptions {
     WGPUTextureFormat format;
     WGPUTextureFormat depth_format;
     uint32 samples;
+    bool file_lights;
+    int64 max_image_pixels;
 }
 ```
 
 What Gpu_model_with draws into; the zero of each is what Gpu_model uses:
 - format: the color target's format.
 - depth_format: the depth texture's (Depth24Plus).
+- file_lights: light the model with the lights of its file too (Gltf.lights). GpuModel.light
+  stays; set its intensity to 0 to leave only the file's.
+- max_image_pixels: a texture with more pixels is not loaded (268,435,456).
 - samples: 4 for a multisampled target and depth texture (Gpu_target_msaa), 1 otherwise.
 
 ### GpuModel
@@ -2131,6 +2235,8 @@ struct GpuModel {
     Gpu gpu;
     *Gltf data;
     GpuLight light;
+    List<GpuPunctualLight> lights;
+    String texture_error;
     GpuBuffer frame;
     List<GpuPipeline> pipelines;
     List<GpuTexture> textures;
@@ -2167,6 +2273,9 @@ node's world matrix from the last update(). The other fields are the model's pip
 textures, samplers, buffers and draw list.
 exposure multiplies the lit color (1 at the start) and tone says how colors past 1 are
 brought into the screen's range (GpuTone); neither touches unlit materials.
+lights are point and spot lights of yours, which cast no shadows; change them at any time.
+texture_error is empty, or says which texture could not be loaded first and why: it draws
+as if the material did not have it.
 
 ### GpuShadowOptions
 
@@ -2201,6 +2310,16 @@ Result<Gltf, string> model_load(string path)
 
 Loads a model file: Wavefront OBJ when the name ends in .obj, a ViroReact model when it
 ends in .vrx (any case), glTF (.gltf or .glb) otherwise.
+
+### GpuModel_file_camera
+
+```eskiu
+bool GpuModel_file_camera(*GpuModel self, int index, float aspect, GpuCamera* out)
+```
+
+Sets out to the file's camera index (into Gltf.cameras) at the pose of the last update();
+false when there is no such camera. aspect is the target's width over its height; 0 takes
+the file's.
 
 ### Gpu_model
 
@@ -2390,7 +2509,10 @@ void GpuModel_draw(*GpuModel self, *GpuPass pass, *GpuCamera camera)
 ```
 
 Draws the model into pass (which needs a depth texture) as seen by camera:
-opaque and masked parts first, then blended parts from back to front.
+opaque and masked parts first, then blended parts from back to front. A model holds one
+camera and one pose for each submission: to draw it twice in a frame, from two cameras or in
+two places, use a pass that is submitted by itself for each, or a second GpuModel of the same
+Gltf.
 
 
 ## `<gpu/nn>`
@@ -2587,7 +2709,8 @@ void NnProgram_matvec_at(*NnProgram self, *NnTensor out, uint32 out_offset, uint
 ```
 
 out[out_offset + step.b * out_pos_stride + r] = sum_c w[w_offset + r * cols + c] * x[c]
-for r < rows: a matrix (row-major, rows x cols) times a vector. One
+for r < rows: a matrix (row-major, rows x cols) times a vector. cols must be a multiple
+of 4, or of 32 for a quantized w; w_offset too. One
 subgroup (or a 32-thread slice of the workgroup) per row.
 
 ### NnProgram_matvec
@@ -2596,7 +2719,8 @@ subgroup (or a 32-thread slice of the workgroup) per row.
 void NnProgram_matvec(*NnProgram self, *NnTensor out, *NnTensor w, *NnTensor x, uint32 rows, uint32 cols)
 ```
 
-out = w (rows x cols, row-major) * x.
+out = w (rows x cols, row-major) * x. cols must be a multiple of 4, or of 32 for a
+quantized w.
 
 ### NnProgram_rope
 
@@ -2618,7 +2742,8 @@ void NnProgram_attention(*NnProgram self, *NnTensor out, *NnTensor q, *NnTensor 
 Causal multi-head attention for the query at position step.b over the
 cached keys and values of positions 0..step.b (rows of kv_dim floats from
 cache_offset), with grouped-query heads: out (dim) gets each head's
-weighted sum. One workgroup per head.
+weighted sum. One workgroup per head. seq_len, the positions of the cache, is 4096 at
+most, and n_heads a multiple of n_kv_heads.
 
 ### NnProgram_add
 
@@ -3280,6 +3405,15 @@ Result<GpuBuffer, string> Gpu_indices(*Gpu self, *uint32 data, uint64 count)
 
 An index buffer of uint32 indices.
 
+### Gpu_indices16
+
+```eskiu
+Result<GpuBuffer, string> Gpu_indices16(*Gpu self, *uint16 data, uint64 count)
+```
+
+An index buffer holding a copy of count uint16 indices, for a mesh of up to 65536 vertices:
+half the memory of Gpu_indices. The draw calls know it from GpuBuffer.index16.
+
 ### Gpu_uniform
 
 ```eskiu
@@ -3895,6 +4029,15 @@ void GpuPass_draw_indexed(*GpuPass self, *GpuPipeline pipe, *GpuBuffer vertices,
 Draws count indices from the uint32 index buffer indices, instances times, with the
 vertices of vertices (or of the buffers set with set_vertices() when vertices is null).
 
+### GpuPass_draw_indexed_range
+
+```eskiu
+void GpuPass_draw_indexed_range(*GpuPass self, *GpuPipeline pipe, *GpuBuffer vertices, *GpuBuffer indices, uint32 first, uint32 count, int base_vertex, uint32 first_instance, uint32 instances)
+```
+
+Draws count indices starting at the index first, each plus base_vertex, instances times
+starting at the instance first_instance: several meshes can share one pair of buffers.
+
 ### GpuPass_end
 
 ```eskiu
@@ -4243,8 +4386,8 @@ Result<int, string> SafetensorsWriter_save(SafetensorsWriter* self, string path)
 ```
 
 Writes the added tensors to path as F32, in the order they were added, with the header
-padded to a multiple of 8 bytes. Fails when the file cannot be opened for writing. The
-writer keeps its entries; free it with free().
+padded to a multiple of 8 bytes. Fails when the file cannot be written whole (a full
+disk), and then leaves none at path. The writer keeps its entries; free it with free().
 
 ### SafetensorsWriter_free
 
@@ -4447,6 +4590,7 @@ struct NnGraph {
     uint32 adam_t;
     GpuBuffer adam_params;
     uint64 seed;
+    String err;
 }
 ```
 
@@ -4596,9 +4740,12 @@ finished.
 Result<int, string> NnGraph_backward(*NnGraph self, NnVar loss)
 ```
 
-Records the forward pass and, for loss, the backward pass: the training
+Records the forward pass and, for loss (a cross_entropy or an mse), the backward pass: the
+training
 program then computes every parameter's gradient. The forward program
-(forward()) is recorded as well, for evaluation.
+(forward()) is recorded as well, for evaluation. Other losses of the graph are computed but
+do not train it. Call it once; it fails with the first error of a declaration, such as
+shapes that do not match.
 
 ### NnGraph_adam
 
@@ -4616,7 +4763,7 @@ void NnGraph_adam_with(*NnGraph self, float lr, float beta1, float beta2, float 
 
 Appends an Adam update of every parameter with learning rate lr, the given betas and an
 L2 weight decay (weight_decay times the parameter added to its gradient; 0 for none).
-Call it once, after backward().
+Call it once, after backward(). With both betas 0 it is plain gradient descent.
 
 ### NnGraph_sgd
 

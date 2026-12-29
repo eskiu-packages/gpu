@@ -10,6 +10,10 @@ All notable changes to this package are documented in this file. The format is b
 - `Gpu_model_with` and `GpuModelOptions`: a model drawn with another depth format or into a multisampled target. `GpuModel.exposure` and `GpuModel.tone` (`GPU_TONE_NEUTRAL`, `GPU_TONE_ACES`) adjust the lit colors.
 - `GpuPipelineDesc.front_face`.
 - `Gpu_take_error` gives the errors the GPU reports after the call that caused them, and `Gpu_lost` tells that the device is gone.
+- Point, spot and directional lights in `GpuModel.lights`, up to 8 a draw. `Gltf.lights` and `Gltf.cameras` hold those of the file (`KHR_lights_punctual`); `GpuModelOptions.file_lights` draws with them and `GpuModel_file_camera` gives a camera.
+- `Gpu_indices16` and `GpuPass_draw_indexed_range` (a range of indices and a base vertex). `GpuModel` keeps its indices in 16 bits when they fit.
+- `GpuModel.texture_error` says which texture could not be loaded and why, and `GpuModelOptions.max_image_pixels` limits their size.
+- `tools/fuzz`: damaged files for every loader, under AddressSanitizer.
 - `GpuSurface_set_present_mode`, `GpuSurface_drop` and `GpuEncoder_release` (a recording that is not submitted).
 
 ### Changed
@@ -18,14 +22,23 @@ All notable changes to this package are documented in this file. The format is b
 - `GpuModel` draws, and `Gltf_bounds` measures, only the nodes of the default scene (`Gltf.roots`). A node added by hand needs its index in `roots`.
 - `GpuModel` writes linear light to float targets such as RGBA16Float, without cutting it at 1; it encoded sRGB there.
 - `NnProgram_run` returns the first error of the operations recorded. They were printed, and the program ran without them.
+- `NnGraph_backward` fails when shapes do not match, when the loss is not a `cross_entropy` or an `mse`, and when it is called twice; `NnProgram_run` when `matvec` gets columns it would leave out or `attention` more than 4096 positions. They gave wrong numbers.
+- A glTF that names a buffer or an image by an absolute path does not read it.
+- `mat4_look_at` works when the camera looks along `up`.
 - `use_gpu_keys` releases the keys that are down when the window or the view loses the keyboard.
 - An OBJ file with many objects loads with less memory: 20,000 went from 473 to 51 MB.
 
 ### Fixed
 
 - A surface no longer ends the program when it is configured with a size of 0 (a minimized window) or over the GPU's limit, asked for a frame before it is configured, or left with a frame that was not presented. `GpuSurface_frame` configures an outdated surface again by itself.
+- `NnGraph_backward` trained with every loss declared before the one it was given, not only with that one.
+- `NnGraph_adam_with` with `beta1` 0 and another `beta2` ran plain gradient descent.
+- `Gltf_bounds` of a mesh with normalized integer positions was thousands of times too large, and with it the camera and the shadows that fit the model.
+- The normal map on the back of a double-sided material with tangents was mirrored.
+- In a browser, an answer from the GPU that came after its one minute limit, or an animation frame of a hidden page, wrote over freed memory.
+- `SafetensorsWriter_save` fails when the disk is full, and writes any tensor name correctly.
 - A node with a mirrored scale is drawn right side out.
-- Damaged or hostile files give an error where they could crash or take gigabytes: sizes in `.hdr`, JPEG, sparse glTF accessors, glTF animation weights and safetensors, and nesting in GGUF and `.vrx` files.
+- Damaged or hostile files give an error where they could crash or take gigabytes: sizes in `.hdr`, JPEG, KTX2, sparse glTF accessors, glTF animation weights and safetensors, glTF primitives that repeat a large accessor, and nesting in GGUF and `.vrx` files.
 - Running out of GPU memory in `Gpu_buffer` or a texture is an `Err`.
 - `Gltf_bounds` measures a skinned mesh where it is drawn, without its own node's transform.
 - `<gpu/ui>` on iOS sends the end of the surface when the view leaves the window, as the other hosts do. On Windows, a button held when another window takes the mouse is cancelled.

@@ -85,6 +85,9 @@ tools/naga_wasm.sh                                           # rebuilds web/gpu-
 tools/layout_check.sh $(brew --prefix wgpu-native)/include /opt/homebrew/lib
 ```
 
+`tools/fuzz/run.py` gives damaged files to every loader under AddressSanitizer and prints the
+crashes. Run it after a change to one: `python3 -I tools/fuzz/run.py --only gltf`.
+
 `tools/layout_check.sh` compiles a C program and an Eskiu program that print the size and
 field offsets of every WebGPU struct and compares their output. `tests/window_input.esk`
 links SDL3 and runs with no display (SDL's dummy video driver) and no device (a virtual

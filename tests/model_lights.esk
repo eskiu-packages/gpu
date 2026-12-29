@@ -137,6 +137,8 @@ Result<int, string> run() {
 Result<int, string> ranges() {
     Gpu gpu = gpu_open()?;
     defer gpu.release();
+    // WebGL2 has no base vertex.
+    if (gpu.webgl2) return Ok<int, string>(0);
     GpuTexture target = gpu.target(64, 64)?;
     defer target.release();
     GpuVertexLayout layout = GpuVertexLayout{stride: 8};
