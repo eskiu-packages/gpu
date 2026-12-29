@@ -1,0 +1,154 @@
+// _gltf/draco.esk: primitives compressed with KHR_draco_mesh_compression (part of gltf.esk, which imports it in order after the ones before it)
+
+// Whether every accessor a primitive names has bytes of its own in the file.
+bool _gltf_has_plain(*Gltf g, *JsonValue pj) {
+    int ii = _gj_int(pj, "indices", -1);
+    if (_gj(pj, "indices") != null && (ii < 0 || ii >= g._accessors.size || g._accessors.data[ii].view < 0)) return false;
+    *JsonValue at = _gj(pj, "attributes");
+    if (at == null) return false;
+    for (*JsonValue a = at.child; a != null; a = a.next) {
+        int i = a.kind == JNumber ? (int)a.num : -1;
+        if (i < 0 || i >= g._accessors.size || g._accessors.data[i].view < 0) return false;
+    }
+    return true;
+}
+
+// The largest value of an integer component type, 0 for a float.
+double _gltf_type_max(int ctype) {
+    if (ctype == 5120) return 127.0;
+    if (ctype == 5121) return 255.0;
+    if (ctype == 5122) return 32767.0;
+    if (ctype == 5123) return 65535.0;
+    if (ctype == 5125) return 4294967295.0;
+    return 0.0;
+}
+
+int _gltf_draco_ctype(int type) {
+    if (type == DRACO_INT8) return 5120;
+    if (type == DRACO_UINT8) return 5121;
+    if (type == DRACO_INT16) return 5122;
+    if (type == DRACO_UINT16) return 5123;
+    if (type == DRACO_UINT32) return 5125;
+    if (type == DRACO_FLOAT32) return 5126;
+    return 0;
+}
+
+// Writes v as a component of the given type; false when it does not fit.
+bool _gltf_put(*uint8 p, int ctype, double v) {
+    if (ctype == 5126) {
+        float f = (float)v;
+        memcpy(p, &f, 4);
+        return true;
+    }
+    v = floor(v + 0.5);
+    double most = _gltf_type_max(ctype);
+    double least = ctype == 5120 || ctype == 5122 ? -most - 1.0 : 0.0;
+    // false for NaN too
+    if (!(v >= least && v <= most)) return false;
+    int64 n = (int64)v;
+    memcpy(p, &n, _gltf_csize(ctype));
+    return true;
+}
+
+// An accessor as the file has it, while a primitive reads decoded data through it.
+struct _GltfSaved {
+    int index;
+    _GltfAccessor was;
+}
+
+// Makes accessor index read the bytes of data, elements without gaps. Another primitive may
+// name it with other data, so _gltf_draco_done puts back what it was and frees data.
+void _gltf_give(*Gltf g, List<_GltfSaved>* saved, int index, *uint8 data, uint64 len, int ctype) {
+    saved.push(_GltfSaved{index, g._accessors.data[index]});
+    List_push(&g._buffers, _GltfBuffer{data, len, true});
+    List_push(&g._views, _GltfView{g._buffers.size - 1, 0, len, 0});
+    _GltfAccessor* a = &g._accessors.data[index];
+    a.view = g._views.size - 1;
+    a.offset = 0;
+    a.ctype = ctype;
+    a.sparse_count = 0;
+}
+
+void _gltf_draco_done(*Gltf g, List<_GltfSaved>* saved) {
+    for (int i = saved.size - 1; i >= 0; i--) {
+        g._accessors.data[saved.data[i].index] = saved.data[i].was;
+        g._views.size--;
+        g._buffers.size--;
+        free(g._buffers.data[g._buffers.size].data);
+    }
+    saved.free();
+}
+
+// Decodes a primitive's compressed data for the accessors it names, so it is read as any
+// other.
+string _gltf_draco(*Gltf g, *JsonValue pj, *JsonValue ext, List<_GltfSaved>* saved) {
+    int view = _gj_int(ext, "bufferView", -1);
+    if (view < 0 || view >= g._views.size) return _gltf_fail("Draco data names a missing buffer view", null);
+    int mode = _gj_int(pj, "mode", 4);
+    if (mode != 4 && mode != 5) return _gltf_fail("Draco data is only for triangles", null);
+    int ii = _gj_int(pj, "indices", -1);
+    if (ii < 0 || ii >= g._accessors.size || g._accessors.data[ii].ncomp != 1) return _gltf_fail("Draco data needs an index accessor", null);
+    // The decoded triangles of a strip are a list, so its count says nothing of theirs.
+    uint32 want = g._accessors.data[ii].count;
+    if (mode == 4 && want % 3 != 0) return _gltf_fail("a triangle list's index count is not a multiple of 3", null);
+    int limit = mode == 4 ? (int)(want / 3) : 0x1000000;
+    Result<DracoMesh, string> r = draco_decode(_gltf_view_ptr(g, view), (int64)g._views.data[view].length, limit);
+    if (!r.ok) return _gltf_fail(r.error, null);
+    DracoMesh m = r.value;
+    defer m.free();
+    uint32 count = (uint32)m.face_count * 3;
+    if (mode == 4 && count != want) return _gltf_fail("Draco data has another number of triangles than its accessor", null);
+    if (!_gltf_budget(g, (int64)count * 4)) return _gltf_fail("the model is too large", null);
+    *uint8 indices = (*uint8)m.indices;
+    m.indices = null;
+    _gltf_give(g, saved, ii, indices, (uint64)count * 4, 5125);
+    g._accessors.data[ii].count = count;
+    *JsonValue ids = _gj(ext, "attributes");
+    *JsonValue at = _gj(pj, "attributes");
+    bool any = false;
+    for (*JsonValue id = ids != null ? ids.child : null; id != null; id = id.next) {
+        int ai = _gj_int(at, id.key.data, -1);
+        if (ai < 0) continue;
+        if (ai >= g._accessors.size || id.kind != JNumber) return _gltf_fail("Draco data has no accessor for ", id.key.data);
+        *DracoAttribute from = null;
+        for (k in 0..m.attributes.size) {
+            if (m.attributes.data[k].id == (int)id.num) from = &m.attributes.data[k];
+        }
+        _GltfAccessor* a = &g._accessors.data[ai];
+        int ftype = from != null ? _gltf_draco_ctype(from.type) : 0;
+        if (ftype == 0 || from.comps != a.ncomp) return _gltf_fail("Draco data does not match the accessor of ", id.key.data);
+        if (a.count != (uint32)m.vertex_count) return _gltf_fail("Draco data has another number of vertices than ", id.key.data);
+        int fsize = _gltf_csize(ftype);
+        int tsize = _gltf_csize(a.ctype);
+        int64 n = (int64)a.count * a.ncomp;
+        if (!_gltf_budget(g, n * tsize)) return _gltf_fail("the model is too large", null);
+        *uint8 out = alloc<uint8>(n * tsize + 1);
+        if (out == null) return _gltf_fail("out of memory for the vertices", null);
+        if (ftype == a.ctype) {
+            memcpy(out, from.data, n * tsize);
+        } else {
+            double scale = _gltf_rescale(ftype, from.normalized, a.ctype, a.normalized);
+            for (int64 i = 0; i < n; i++) {
+                *uint8 p = from.data + i * fsize;
+                double v = ftype == 5125 ? (double)_gltf_u32(p) : (double)_gltf_comp(p, ftype, false);
+                if (!_gltf_put(out + i * tsize, a.ctype, v * scale)) {
+                    free(out);
+                    return _gltf_fail("Draco data does not fit the accessor of ", id.key.data);
+                }
+            }
+        }
+        _gltf_give(g, saved, ai, out, (uint64)(n * tsize), a.ctype);
+        any = true;
+    }
+    return any ? null : _gltf_fail("Draco data has none of the primitive's attributes", null);
+}
+
+// The factor from a stored value of one type to that of another. Integers change only when
+// both are normalized.
+double _gltf_rescale(int from, bool from_norm, int to, bool to_norm) {
+    double f = _gltf_type_max(from);
+    double t = _gltf_type_max(to);
+    if (f > 0.0 && t > 0.0) return from_norm && to_norm ? t / f : 1.0;
+    if (f > 0.0) return from_norm ? 1.0 / f : 1.0;
+    return t > 0.0 && to_norm ? t : 1.0;
+}

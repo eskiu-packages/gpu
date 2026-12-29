@@ -1,0 +1,188 @@
+// _draco/order.esk: the order the values of an attribute are stored in (part of draco.esk, which imports it in order after the ones before it)
+
+// The values of a group of attributes that share an order: the corner and the mesh vertex of
+// each value, the value of each table vertex, and the value of each mesh vertex.
+struct _DrOrder {
+    *_DrTable t;      // null when the values are in the order of the vertices
+    *int corner;
+    *int point;
+    *int of_vert;
+    *int of_point;
+    int count;
+    int first;        // its attributes: first and how many
+    int attrs;
+}
+
+void _dr_order_free(*_DrOrder o) {
+    free(o.corner);
+    free(o.point);
+    free(o.of_vert);
+    free(o.of_point);
+}
+
+// The walk over the triangles that gives the order.
+struct _DrWalk {
+    *_DrOrder o;
+    *int points;
+    *uint8 face_seen;
+    *uint8 vert_seen;
+}
+
+void _dr_visit(*_DrWalk w, int c) {
+    int v = w.o.t.vert[c];
+    if (w.vert_seen[v] != 0) return;
+    w.vert_seen[v] = 1;
+    w.o.corner[w.o.count] = c;
+    w.o.point[w.o.count] = w.points[c];
+    w.o.of_vert[v] = w.o.count;
+    w.o.count++;
+}
+
+bool _dr_seen(*_DrWalk w, int c) {
+    return c < 0 || w.face_seen[c / 3] != 0;
+}
+
+// Depth first from corner c.
+void _dr_walk_deep(*_DrWalk w, int c, List<int>* stack) {
+    if (_dr_seen(w, c)) return;
+    *_DrTable t = w.o.t;
+    stack.size = 0;
+    stack.push(c);
+    _dr_visit(w, _dr_next(c));
+    _dr_visit(w, _dr_prev(c));
+    while (stack.size > 0) {
+        c = stack.data[stack.size - 1];
+        if (_dr_seen(w, c)) {
+            stack.size--;
+            continue;
+        }
+        while (true) {
+            w.face_seen[c / 3] = 1;
+            int v = t.vert[c];
+            int right = _dr_opp(t, _dr_next(c));
+            if (w.vert_seen[v] == 0) {
+                _dr_visit(w, c);
+                // not on a border
+                if (_dr_left(t, t.first[v]) >= 0 && right >= 0) {
+                    c = right;
+                    continue;
+                }
+            }
+            int left = _dr_opp(t, _dr_prev(c));
+            bool no_right = _dr_seen(w, right);
+            bool no_left = _dr_seen(w, left);
+            if (no_right && no_left) {
+                stack.size--;
+                break;
+            }
+            if (no_right) {
+                c = left;
+            } else if (no_left) {
+                c = right;
+            } else {
+                stack.data[stack.size - 1] = left;
+                stack.push(right);
+                break;
+            }
+        }
+    }
+}
+
+// The walk that goes first where a vertex can be guessed from the most triangles.
+struct _DrRanked {
+    List<int>[3] stacks;
+    int best;
+    *int degree;
+}
+
+int _dr_rank(*_DrWalk w, *_DrRanked r, int c) {
+    int v = w.o.t.vert[c];
+    if (w.vert_seen[v] != 0) return 0;
+    r.degree[v]++;
+    return r.degree[v] > 1 ? 1 : 2;
+}
+
+void _dr_rank_push(*_DrRanked r, int c, int rank) {
+    r.stacks[rank].push(c);
+    if (rank < r.best) r.best = rank;
+}
+
+int _dr_rank_pop(*_DrRanked r) {
+    for (i in r.best..3) {
+        if (r.stacks[i].size == 0) continue;
+        r.stacks[i].size--;
+        r.best = i;
+        return r.stacks[i].data[r.stacks[i].size];
+    }
+    return -1;
+}
+
+void _dr_walk_ranked(*_DrWalk w, int c, *_DrRanked r) {
+    *_DrTable t = w.o.t;
+    r.stacks[0].push(c);
+    r.best = 0;
+    _dr_visit(w, _dr_next(c));
+    _dr_visit(w, _dr_prev(c));
+    _dr_visit(w, c);
+    for (c = _dr_rank_pop(r); c >= 0; c = _dr_rank_pop(r)) {
+        if (_dr_seen(w, c)) continue;
+        while (true) {
+            w.face_seen[c / 3] = 1;
+            _dr_visit(w, c);
+            int right = _dr_opp(t, _dr_next(c));
+            int left = _dr_opp(t, _dr_prev(c));
+            bool no_right = _dr_seen(w, right);
+            if (!_dr_seen(w, left)) {
+                int rank = _dr_rank(w, r, left);
+                if (no_right && rank <= r.best) {
+                    c = left;
+                    continue;
+                }
+                _dr_rank_push(r, left, rank);
+            }
+            if (!no_right) {
+                int rank = _dr_rank(w, r, right);
+                if (rank <= r.best) {
+                    c = right;
+                    continue;
+                }
+                _dr_rank_push(r, right, rank);
+            }
+            break;
+        }
+    }
+}
+
+// Fills o, whose table is set, from the mesh vertex of each corner; false on damaged data.
+bool _dr_order_walk(*_DrOrder o, *int points, int point_count, bool ranked) {
+    *_DrTable t = o.t;
+    _DrWalk w = _DrWalk{o, points, alloc<uint8>(t.corners / 3 + 1), alloc<uint8>(t.verts + 1)};
+    defer free(w.face_seen);
+    defer free(w.vert_seen);
+    o.corner = alloc<int>((int64)t.verts + 1);
+    o.point = alloc<int>((int64)t.verts + 1);
+    o.of_vert = alloc<int>((int64)t.verts + 1);
+    o.of_point = _dr_ints(point_count, -1);
+    if (w.face_seen == null || w.vert_seen == null || o.corner == null || o.point == null || o.of_vert == null || o.of_point == null) return false;
+    for (c in 0..t.corners) {
+        if (t.vert[c] < 0 || t.first[t.vert[c]] < 0) return false;
+    }
+    if (ranked) {
+        _DrRanked r;
+        r.degree = _dr_ints(t.verts, 0);
+        if (r.degree != null) {
+            for (int c = 0; c < t.corners; c += 3) _dr_walk_ranked(&w, c, &r);
+        }
+        for (i in 0..3) r.stacks[i].free();
+        free(r.degree);
+    } else {
+        List<int> stack;
+        for (int c = 0; c < t.corners; c += 3) _dr_walk_deep(&w, c, &stack);
+        stack.free();
+    }
+    for (c in 0..t.corners) {
+        if (w.vert_seen[t.vert[c]] == 0) return false;
+        o.of_point[points[c]] = o.of_vert[t.vert[c]];
+    }
+    return true;
+}

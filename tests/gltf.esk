@@ -96,9 +96,9 @@ void errors() {
     *uint8 junk = alloc<uint8>(64);
     defer free(junk);
     check("not json", !gltf_parse(junk, 64, null).ok);
-    string bad = "{\"asset\":{\"version\":\"2.0\"},\"extensionsRequired\":[\"KHR_draco_mesh_compression\"]}";
+    string bad = "{\"asset\":{\"version\":\"2.0\"},\"extensionsRequired\":[\"EXT_meshopt_compression\"]}";
     Result<Gltf, string> d = gltf_parse((*uint8)bad, (uint64)strlen(bad), null);
-    check("draco is rejected", !d.ok && strstr(d.error, "KHR_draco_mesh_compression") != null);
+    check("meshopt is rejected", !d.ok && strstr(d.error, "EXT_meshopt_compression") != null);
     string v1 = "{\"asset\":{\"version\":\"1.0\"}}";
     check("glTF 1.0 is rejected", !gltf_parse((*uint8)v1, (uint64)strlen(v1), null).ok);
     string idx = "{\"asset\":{\"version\":\"2.0\"},\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":7}}]}]}";

@@ -1,0 +1,250 @@
+// _draco/read.esk: bytes, bits and entropy coding (part of draco.esk, which imports it in order before the others)
+
+// The compressed data and where it is being read. bad is set, and stays set, by a read past
+// the end or a value the format does not allow; many by more triangles than the caller takes.
+struct _DrBuf {
+    *uint8 p;
+    int64 n;
+    int64 at;
+    bool bad;
+    bool many;
+}
+
+uint32 _dr_u8(*_DrBuf b) {
+    if (b.at >= b.n) {
+        b.bad = true;
+        return 0;
+    }
+    uint32 v = (uint32)b.p[b.at];
+    b.at++;
+    return v;
+}
+
+// A little-endian integer of n bytes, at most 4.
+uint32 _dr_le(*_DrBuf b, int n) {
+    uint32 v = 0;
+    for (i in 0..n) v = v | _dr_u8(b) << (8 * i);
+    return v;
+}
+
+float _dr_float(*_DrBuf b) {
+    uint32 v = _dr_le(b, 4);
+    float f = 0.0;
+    memcpy(&f, &v, 4);
+    return f;
+}
+
+// A number of at most 32 bits, seven to a byte.
+uint32 _dr_varint(*_DrBuf b) {
+    uint64 v = 0;
+    for (i in 0..5) {
+        uint32 c = _dr_u8(b);
+        v = v | (uint64)(c & 127) << (7 * i);
+        if ((c & 128) == 0) {
+            if (v > 0xffffffff) b.bad = true;
+            return (uint32)v;
+        }
+    }
+    b.bad = true;
+    return 0;
+}
+
+// A size in bytes that has to be left in the data.
+int64 _dr_size(*_DrBuf b) {
+    int64 v = (int64)_dr_varint(b);
+    if (v > b.n - b.at) {
+        b.bad = true;
+        return 0;
+    }
+    return v;
+}
+
+// Bits, the lowest of each byte first. at counts bits.
+struct _DrBits {
+    *uint8 p;
+    int64 n;
+    int64 at;
+    bool bad;
+}
+
+uint32 _dr_bits(*_DrBits b, int count) {
+    if (count > 32 || b.at + count > b.n * 8) {
+        b.bad = true;
+        return 0;
+    }
+    uint32 v = 0;
+    int got = 0;
+    while (got < count) {
+        int off = (int)(b.at & 7);
+        int take = 8 - off;
+        if (take > count - got) take = count - got;
+        uint32 part = (uint32)b.p[b.at >> 3] >> off & ((uint32)1 << take) - 1;
+        v = v | part << got;
+        got += take;
+        b.at += take;
+    }
+    return v;
+}
+
+// ── rANS ─────────────────────────────────────────────────────────────────────
+
+// An rANS stream, read from its end to its start.
+struct _DrAns {
+    *uint8 p;
+    int64 at;
+    uint32 state;
+    uint32 zero;    // the probability of a 0, of 256, in a stream of bits
+}
+
+// Starts reading the size bytes at b's position, and moves b past them.
+void _dr_ans_start(*_DrAns a, *_DrBuf b, int64 size, uint32 base) {
+    if (b.bad || size < 1) {
+        b.bad = true;
+        return;
+    }
+    a.p = b.p + b.at;
+    b.at += size;
+    int extra = (int)(a.p[size - 1] >> 6);
+    if (size < extra + 1) {
+        b.bad = true;
+        return;
+    }
+    a.at = size - extra - 1;
+    uint32 v = 0;
+    for (i in 0..extra + 1) v = v | (uint32)a.p[a.at + i] << (8 * i);
+    a.state = (v & ((uint32)1 << (6 + 8 * extra)) - 1) + base;
+    if (a.state >= base * 256) b.bad = true;
+}
+
+// Starts a stream of single bits.
+void _dr_flags_start(*_DrAns a, *_DrBuf b) {
+    a.zero = _dr_u8(b);
+    _dr_ans_start(a, b, _dr_size(b), 4096);
+}
+
+bool _dr_flag(*_DrAns a) {
+    uint32 one = 256 - a.zero;
+    if (a.state < 4096 && a.at > 0) {
+        a.at--;
+        a.state = a.state * 256 + (uint32)a.p[a.at];
+    }
+    uint32 x = a.state;
+    uint32 ones = (x >> 8) * one;
+    if ((x & 255) < one) {
+        a.state = ones + (x & 255);
+        return true;
+    }
+    a.state = x - ones - one;
+    return false;
+}
+
+// The symbols of an rANS stream: how likely each is, and which one each state gives.
+struct _DrSymbols {
+    int bits;
+    *uint32 prob;
+    *uint32 start;
+    *uint32 table;
+    _DrAns ans;
+}
+
+void _dr_symbols_free(*_DrSymbols s) {
+    free(s.prob);
+    free(s.start);
+    free(s.table);
+}
+
+// Reads the table of probabilities of a stream whose symbols have up to size bits, and starts it.
+void _dr_symbols_start(*_DrSymbols s, *_DrBuf b, int size) {
+    s.bits = size * 3 / 2;
+    if (s.bits < 12) s.bits = 12;
+    if (s.bits > 20) s.bits = 20;
+    uint32 total = (uint32)1 << s.bits;
+    uint32 n = _dr_varint(b);
+    // An encoder writes symbols of at most 18 bits, and a byte tells of at most 64 of them.
+    if (b.bad || n == 0 || n > 0x40000 || (int64)(n / 64) > b.n - b.at) {
+        b.bad = true;
+        return;
+    }
+    s.prob = alloc<uint32>(n);
+    s.start = alloc<uint32>(n);
+    s.table = alloc<uint32>(total);
+    if (s.prob == null || s.start == null || s.table == null) {
+        b.bad = true;
+        return;
+    }
+    uint32 sum = 0;
+    uint32 i = 0;
+    while (i < n) {
+        uint32 v = _dr_u8(b);
+        if ((v & 3) == 3) {
+            // a run of symbols that do not appear
+            uint32 last = i + (v >> 2);
+            if (last >= n) {
+                b.bad = true;
+                return;
+            }
+            while (i <= last) {
+                s.start[i] = sum;
+                i++;
+            }
+            continue;
+        }
+        uint32 p = v >> 2;
+        for (k in 0..(int)(v & 3)) p = p | _dr_u8(b) << (6 + 8 * k);
+        if (b.bad || p > total - sum) {
+            b.bad = true;
+            return;
+        }
+        s.prob[i] = p;
+        s.start[i] = sum;
+        for (j in sum..sum + p) s.table[j] = i;
+        sum += p;
+        i++;
+    }
+    if (sum != total) b.bad = true;
+    _dr_ans_start(&s.ans, b, _dr_size(b), total * 4);
+}
+
+uint32 _dr_symbol(*_DrSymbols s) {
+    uint32 base = (uint32)4 << s.bits;
+    while (s.ans.state < base && s.ans.at > 0) {
+        s.ans.at--;
+        s.ans.state = s.ans.state * 256 + (uint32)s.ans.p[s.ans.at];
+    }
+    uint32 rem = s.ans.state & ((uint32)1 << s.bits) - 1;
+    uint32 sym = s.table[rem];
+    s.ans.state = (s.ans.state >> s.bits) * s.prob[sym] + rem - s.start[sym];
+    return sym;
+}
+
+// Reads count numbers, in groups of comps, into out.
+void _dr_numbers(*_DrBuf b, int64 count, int comps, *uint32 out) {
+    if (count == 0 || b.bad) return;
+    uint32 scheme = _dr_u8(b);
+    _DrSymbols s;
+    defer _dr_symbols_free(&s);
+    if (scheme == 0) {
+        // each group: a symbol that says how many bits each of its numbers has, then the bits
+        _dr_symbols_start(&s, b, 5);
+        if (b.bad) return;
+        _DrBits bits = _DrBits{b.p + b.at, b.n - b.at, 0, false};
+        for (int64 i = 0; i < count; i += comps) {
+            int size = (int)_dr_symbol(&s);
+            for (k in 0..comps) out[i + k] = _dr_bits(&bits, size);
+            if (bits.bad) {
+                b.bad = true;
+                return;
+            }
+        }
+        b.at += (bits.at + 7) / 8;
+        return;
+    }
+    uint32 size = _dr_u8(b);
+    if (scheme != 1 || size < 1 || size > 18) {
+        b.bad = true;
+        return;
+    }
+    _dr_symbols_start(&s, b, (int)size);
+    if (b.bad) return;
+    for (int64 i = 0; i < count; i++) out[i] = _dr_symbol(&s);
+}

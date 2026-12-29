@@ -30,10 +30,10 @@ void _gltf_to_list(*GltfPrimitive p, int mode) {
     p.mode = GLTF_TRIANGLES;
 }
 
-// Reads one primitive of a mesh into p. On an error p keeps what was read, for the caller
+// Reads one primitive of a mesh, drawn as mode says, into p. On an error p keeps what was read, for the caller
 // to free.
-string _gltf_read_primitive(*Gltf g, *JsonValue pj, *GltfPrimitive p) {
-    p.mode = _gj_int(pj, "mode", 4);
+string _gltf_read_primitive(*Gltf g, *JsonValue pj, *GltfPrimitive p, int mode) {
+    p.mode = mode;
     p.material = _gj_int(pj, "material", -1);
     if (p.material >= g.materials.size) p.material = -1;
     *JsonValue at = _gj(pj, "attributes");
@@ -102,6 +102,11 @@ string _gltf_read_primitive(*Gltf g, *JsonValue pj, *GltfPrimitive p) {
 string _gltf_read_meshes(*Gltf g, *JsonValue root) {
     *JsonValue arr = _gj_arr(root, "meshes");
     if (arr == null) return null;
+    bool needs_draco = false;
+    *JsonValue req = _gj_arr(root, "extensionsRequired");
+    for (*JsonValue c = req != null ? req.child : null; c != null; c = c.next) {
+        if (c.kind == JString && c.str.data != null && strcmp(c.str.data, "KHR_draco_mesh_compression") == 0) needs_draco = true;
+    }
     for (*JsonValue m = arr.child; m != null; m = m.next) {
         GltfMesh mesh;
         _gj_name(m, &mesh.name);
@@ -111,11 +116,15 @@ string _gltf_read_meshes(*Gltf g, *JsonValue root) {
         if (prims == null) continue;
         for (*JsonValue pj = prims.child; pj != null; pj = pj.next) {
             *JsonValue ext = _gj(pj, "extensions");
-            if (_gj(ext, "KHR_draco_mesh_compression") != null && _gj(_gj(pj, "attributes"), "POSITION") == null) {
-                return _gltf_fail("Draco compression is not supported", null);
-            }
+            *JsonValue draco = _gj(ext, "KHR_draco_mesh_compression");
+            // A file may also have the primitive uncompressed, for a loader without Draco.
+            if (draco != null && !needs_draco && _gltf_has_plain(g, pj)) draco = null;
             GltfPrimitive p;
-            string err = _gltf_read_primitive(g, pj, &p);
+            List<_GltfSaved> saved;
+            string err = draco != null ? _gltf_draco(g, pj, draco, &saved) : null;
+            // Draco's triangles are a list, whatever they were.
+            if (err == null) err = _gltf_read_primitive(g, pj, &p, draco != null ? 4 : _gj_int(pj, "mode", 4));
+            _gltf_draco_done(g, &saved);
             // An unfinished primitive is freed with the model.
             List_push(&gm.primitives, p);
             if (err != null) return err;

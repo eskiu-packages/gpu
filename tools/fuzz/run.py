@@ -18,6 +18,7 @@ JOBS = [
     ("gltf", DATA + "textured_quad.glb", "bin"), ("vrxpb", OWN + "quad.vrx.pb", "bin"),
     ("vrxpb", OWN + "object_star_anim.vrx.pb", "bin"), ("vrx", DATA + "quad.vrx", "bin"), ("obj", DATA + "quad.obj", "text"),
     ("ktx", OWN + "a.ktx2", "bin"), ("ktx", OWN + "a.ktx", "bin"), ("hdr", OWN + "a.hdr", "text"), ("hdr", OWN + "a.hdr", "bin"),
+    ("drc", DATA + "sphere_0.drc", "bin"), ("drc", DATA + "sphere_7.drc", "bin"), ("drc", DATA + "sphere_10.drc", "bin"),
     ("gguf", DATA + "quant.gguf", "bin"), ("st", DATA + "sample.safetensors", "text"), ("st", DATA + "sample.safetensors", "bin"),
 ] + [("image", DATA + f, "bin") for f in (
     "j420.jpg", "jprog420.jpg", "jprog_rst.jpg", "jseq_scans.jpg", "jgray.jpg", "exif_6.jpg", "j422.jpg",

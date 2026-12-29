@@ -1,0 +1,280 @@
+// _draco/values.esk: the attributes' values (part of draco.esk, which imports it in order after the ones before it)
+
+// An attribute as it is stored: whole numbers, each written as its distance from a guess.
+struct _DrValues {
+    *int v;
+    int comps;
+    int coder;        // 0 raw bytes, 1 whole numbers, 2 floats in steps, 3 normals
+    // coder 2: the smallest values and the length and number of the steps; coder 3 has bits
+    float[16] low;
+    float range;
+    int bits;
+}
+
+int64 _dr_abs(int64 v) {
+    return v < 0 ? -v : v;
+}
+
+// A guess plus its correction, kept between the smallest and largest value.
+struct _DrWrap {
+    int low;
+    int high;
+    int span;
+}
+
+int _dr_wrap(*_DrWrap w, int guess, int fix) {
+    if (guess > w.high) guess = w.high;
+    if (guess < w.low) guess = w.low;
+    // damaged data can add up to more than an int
+    int v = (int)((int64)guess + fix);
+    if (v > w.high) return (int)((int64)v - w.span);
+    if (v < w.low) return (int)((int64)v + w.span);
+    return v;
+}
+
+void _dr_wrap_read(*_DrWrap w, *_DrBuf b) {
+    w.low = (int)_dr_le(b, 4);
+    w.high = (int)_dr_le(b, 4);
+    int64 span = (int64)w.high - (int64)w.low;
+    if (span < 0 || span >= 0x7fffffff) {
+        b.bad = true;
+        return;
+    }
+    w.span = (int)span + 1;
+}
+
+// Guesses value at from the triangle across corner c's edge: the vertex that makes a
+// parallelogram with it. False when that triangle's values are not all known.
+bool _dr_across(*_DrOrder o, *int v, int n, int at, int c, *int out) {
+    int p = o.t.opp[c];
+    if (p < 0) return false;
+    int a = o.of_vert[o.t.vert[p]];
+    int b = o.of_vert[o.t.vert[_dr_next(p)]];
+    int d = o.of_vert[o.t.vert[_dr_prev(p)]];
+    if (a >= at || b >= at || d >= at) return false;
+    for (k in 0..n) out[k] = (int)((int64)v[(int64)b * n + k] + v[(int64)d * n + k] - v[(int64)a * n + k]);
+    return true;
+}
+
+// Undoes the guesses of method 0 (the value before) or 1 (one parallelogram).
+void _dr_undo_simple(*_DrOrder o, *int v, int n, *_DrWrap w, bool across) {
+    int[16] guess;
+    for (k in 0..n) guess[k] = 0;
+    for (i in 0..o.count) {
+        *int out = v + (int64)i * n;
+        if (i > 0 && (!across || !_dr_across(o, v, n, i, o.corner[i], &guess[0]))) {
+            for (k in 0..n) guess[k] = out[k - n];
+        }
+        for (k in 0..n) out[k] = _dr_wrap(w, guess[k], out[k]);
+    }
+}
+
+// Undoes method 4: the mean of up to four parallelograms, those that a flag does not leave out.
+bool _dr_undo_mean(*_DrOrder o, *int v, int n, *_DrWrap w, *_DrAns flags, *uint32 left) {
+    int[64] guess;
+    int[16] mean;
+    for (i in 0..o.count) {
+        int found = 0;
+        if (i > 0) {
+            int c = o.corner[i];
+            bool leftward = true;
+            while (c >= 0) {
+                if (_dr_across(o, v, n, i, c, &guess[found * n])) {
+                    found++;
+                    if (found == 4) break;
+                }
+                c = leftward ? _dr_left(o.t, c) : _dr_right(o.t, c);
+                if (c == o.corner[i]) break;
+                if (c < 0 && leftward) {
+                    leftward = false;
+                    c = _dr_right(o.t, o.corner[i]);
+                }
+            }
+        }
+        for (k in 0..n) mean[k] = 0;
+        int used = 0;
+        for (f in 0..found) {
+            if (left[found - 1] == 0) return false;
+            left[found - 1]--;
+            if (_dr_flag(&flags[found - 1])) continue;
+            used++;
+            for (k in 0..n) mean[k] = (int)((int64)mean[k] + guess[f * n + k]);
+        }
+        *int out = v + (int64)i * n;
+        for (k in 0..n) {
+            int g = used > 0 ? mean[k] / used : (i > 0 ? out[k - n] : 0);
+            out[k] = _dr_wrap(w, g, out[k]);
+        }
+    }
+    return true;
+}
+
+uint64 _dr_root(uint64 n) {
+    if (n == 0) return 0;
+    uint64 r = 1;
+    uint64 m = n;
+    while (m >= 2) {
+        r = r * 2;
+        m = m / 4;
+    }
+    r = (r + n / r) / 2;
+    while (r * r > n) r = (r + n / r) / 2;
+    return r;
+}
+
+// The positions of a mesh as whole numbers, for the guesses that need them.
+struct _DrPlaces {
+    *int v;
+    *int of_point;
+}
+
+*int _dr_place(*_DrPlaces p, *_DrOrder o, int value) {
+    return p.v + (int64)p.of_point[o.point[value]] * 3;
+}
+
+// Undoes method 5: a texture coordinate from the shape of its triangle. sides says on which
+// side of the edge each one is, the last first.
+bool _dr_undo_uvs(*_DrOrder o, *int v, *_DrWrap w, *_DrPlaces places, *uint8 sides, int side_count) {
+    const int64 MOST = 0x7fffffffffffffff;
+    for (i in 0..o.count) {
+        int a = o.of_vert[o.t.vert[_dr_next(o.corner[i])]];
+        int b = o.of_vert[o.t.vert[_dr_prev(o.corner[i])]];
+        *int out = v + (int64)i * 2;
+        int64 gu = 0;
+        int64 gv = 0;
+        bool done = false;
+        if (a < i && b < i) {
+            int64 au = v[(int64)a * 2];
+            int64 av = v[(int64)a * 2 + 1];
+            int64 du = (int64)v[(int64)b * 2] - au;
+            int64 dv = (int64)v[(int64)b * 2 + 1] - av;
+            if (du == 0 && dv == 0) {
+                gu = au;
+                gv = av;
+                done = true;
+            } else {
+                *int pc = _dr_place(places, o, i);
+                *int pa = _dr_place(places, o, a);
+                *int pb = _dr_place(places, o, b);
+                int64[3] e;
+                int64[3] f;
+                int64 len2 = 0;
+                int64 dot = 0;
+                int64 most = 0;
+                for (k in 0..3) {
+                    e[k] = (int64)pb[k] - (int64)pa[k];
+                    f[k] = (int64)pc[k] - (int64)pa[k];
+                    // positions of 30 bits at most, or the sums could overflow
+                    if (_dr_abs(e[k]) > 0x40000000 || _dr_abs(f[k]) > 0x40000000) return false;
+                    len2 += e[k] * e[k];
+                    dot += e[k] * f[k];
+                    if (_dr_abs(e[k]) > most) most = _dr_abs(e[k]);
+                }
+                if (len2 != 0) {
+                    int64 ma = _dr_abs(au) > _dr_abs(av) ? _dr_abs(au) : _dr_abs(av);
+                    int64 md = _dr_abs(du) > _dr_abs(dv) ? _dr_abs(du) : _dr_abs(dv);
+                    if (ma > MOST / len2 || _dr_abs(dot) > MOST / md || _dr_abs(dot) > MOST / most) return false;
+                    int64 xu = au * len2 + dot * du;
+                    int64 xv = av * len2 + dot * dv;
+                    uint64 far = 0;
+                    for (k in 0..3) {
+                        int64 q = f[k] - dot * e[k] / len2;
+                        far += (uint64)(q * q);
+                    }
+                    int64 h = (int64)_dr_root(far * (uint64)len2);
+                    if (side_count == 0) return false;
+                    side_count--;
+                    if (sides[side_count] != 0) {
+                        gu = (xu + dv * h) / len2;
+                        gv = (xv - du * h) / len2;
+                    } else {
+                        gu = (xu - dv * h) / len2;
+                        gv = (xv + du * h) / len2;
+                    }
+                    done = true;
+                }
+            }
+        }
+        if (!done && (a < i || i > 0)) {
+            int from = a < i ? a : i - 1;
+            gu = v[(int64)from * 2];
+            gv = v[(int64)from * 2 + 1];
+        }
+        out[0] = _dr_wrap(w, (int)gu, out[0]);
+        out[1] = _dr_wrap(w, (int)gv, out[1]);
+    }
+    return true;
+}
+
+// Reads count whole numbers of n parts each, and undoes their guesses.
+void _dr_values_read(*_DrBuf b, *_DrOrder o, *_DrValues a, *_DrPlaces places) {
+    int n = a.comps;
+    int64 total = (int64)o.count * n;
+    int method = (int)(int8)_dr_u8(b);
+    int kind = method == -2 ? -1 : (int)(int8)_dr_u8(b);
+    bool normals = a.coder == 3;
+    // the values before, one or up to four parallelograms, the triangle's shape, its normal
+    if (method != -2 && method != 0 && method != 1 && method != 4 && method != 5 && method != 6) b.bad = true;
+    if (method != -2 && (kind != (normals ? 3 : 1) || (method == 6) != normals && method != 0)) b.bad = true;
+    if (o.t == null && method != -2) method = 0;
+    if (method >= 5 && places.v == null || method == 5 && n != 2) b.bad = true;
+    bool coded = _dr_u8(b) != 0;
+    if (b.bad) return;
+    if (coded) {
+        _dr_numbers(b, total, n, (*uint32)a.v);
+    } else {
+        int size = (int)_dr_u8(b);
+        if (size > 4 || size * total > b.n - b.at) b.bad = true;
+        if (b.bad) return;
+        for (int64 i = 0; i < total; i++) a.v[i] = (int)_dr_le(b, size);
+    }
+    if (b.bad) return;
+    if (!normals || method == -2) {
+        // the sign is in the lowest bit
+        for (int64 i = 0; i < total; i++) {
+            uint32 u = (uint32)a.v[i];
+            a.v[i] = (u & 1) != 0 ? -(int)(u >> 1) - 1 : (int)(u >> 1);
+        }
+    }
+    if (method == -2) return;
+    if (normals) {
+        _dr_undo_normals(b, o, a.v, places, method == 6);
+        return;
+    }
+    _DrWrap w;
+    if (method == 4) {
+        _DrAns[4] flags;
+        uint32[4] left;
+        for (i in 0..4) {
+            left[i] = _dr_varint(b);
+            if (left[i] > (uint32)o.t.corners) b.bad = true;
+            if (left[i] > 0 && !b.bad) _dr_flags_start(&flags[i], b);
+        }
+        _dr_wrap_read(&w, b);
+        if (!b.bad && !_dr_undo_mean(o, a.v, n, &w, &flags[0], &left[0])) b.bad = true;
+        return;
+    }
+    if (method == 5) {
+        uint32 count = _dr_le(b, 4);
+        if (count > (uint32)o.count) b.bad = true;
+        if (b.bad) return;
+        *uint8 sides = alloc<uint8>((int64)count + 1);
+        defer free(sides);
+        _DrAns flags;
+        _dr_flags_start(&flags, b);
+        if (b.bad || sides == null) {
+            b.bad = true;
+            return;
+        }
+        uint8 side = 1;
+        for (i in 0..(int)count) {
+            if (!_dr_flag(&flags)) side = 1 - side;
+            sides[i] = side;
+        }
+        _dr_wrap_read(&w, b);
+        if (!b.bad && !_dr_undo_uvs(o, a.v, &w, places, sides, (int)count)) b.bad = true;
+        return;
+    }
+    _dr_wrap_read(&w, b);
+    if (!b.bad) _dr_undo_simple(o, a.v, n, &w, method == 1);
+}

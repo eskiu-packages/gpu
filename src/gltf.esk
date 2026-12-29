@@ -13,8 +13,8 @@
 // read into each primitive (target_positions, target_normals and
 // target_tangents: the deltas of target t for vertex v at (t * vertex_count +
 // v) * 3); a node's weights start from its own "weights" or its mesh's, and
-// Gltf_animate moves them. Files that require Draco or meshopt compression are
-// rejected.
+// Gltf_animate moves them. Draco compression (KHR_draco_mesh_compression) is decoded; files
+// that require meshopt compression are rejected.
 
 import <io>;
 import <mem>;
@@ -28,6 +28,7 @@ import <path>;
 import <url>;
 import <libc>;
 import <gpu/math>;
+import <gpu/draco>;
 
 // Alpha modes (GltfMaterial.alpha_mode): opaque, cut out below alpha_cutoff, or blended.
 const int GLTF_OPAQUE = 0;
@@ -407,7 +408,7 @@ uint32 _gltf_u32(*uint8 p) {
 // Reads a .gltf or .glb file and parses it with gltf_parse, reading external buffers and
 // images relative to the file's directory. Errors start with "gltf: ": the file cannot be
 // read, is not glTF 2.0, its JSON or binary data is invalid, or it requires an unsupported
-// extension (Draco, meshopt).
+// extension (meshopt).
 Result<Gltf, string> gltf_load(string path) {
     int64 n = 0;
     *uint8 data = fs_read_all(path, &n);
@@ -477,7 +478,7 @@ string _gltf_check_extensions(*JsonValue root) {
         if (strcmp(e, "KHR_mesh_quantization") == 0 || strcmp(e, "KHR_materials_unlit") == 0
             || strcmp(e, "KHR_texture_transform") == 0 || strcmp(e, "KHR_materials_emissive_strength") == 0
             || strcmp(e, "KHR_node_visibility") == 0 || strcmp(e, "KHR_animation_pointer") == 0
-            || strcmp(e, "KHR_lights_punctual") == 0) {
+            || strcmp(e, "KHR_lights_punctual") == 0 || strcmp(e, "KHR_draco_mesh_compression") == 0) {
             continue;
         }
         return _gltf_fail("required extension not supported: ", e);
@@ -585,6 +586,7 @@ int _gltf_ncomp(string t) {
 }
 
 import "_gltf/access.esk";
+import "_gltf/draco.esk";
 import "_gltf/mesh.esk";
 import "_gltf/lights.esk";
 import "_gltf/read.esk";

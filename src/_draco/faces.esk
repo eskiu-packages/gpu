@@ -1,0 +1,445 @@
+// _draco/faces.esk: the triangles, compressed with Edgebreaker (part of draco.esk, which imports it in order after the ones before it)
+
+// How triangles touch. Corner c is a vertex of triangle c / 3; opp is the corner across its
+// opposite edge, vert its vertex, and first the first corner of a vertex, turning left. -1 is
+// none.
+struct _DrTable {
+    *int opp;
+    *int vert;
+    *int first;
+    int corners;
+    int verts;
+}
+
+void _dr_table_free(*_DrTable t) {
+    free(t.opp);
+    free(t.vert);
+    free(t.first);
+}
+
+*int _dr_ints(int64 n, int value) {
+    *int out = alloc<int>(n + 1);
+    if (out == null) return null;
+    for (int64 i = 0; i < n; i++) out[i] = value;
+    return out;
+}
+
+int _dr_next(int c) {
+    if (c < 0) return -1;
+    return c % 3 == 2 ? c - 2 : c + 1;
+}
+
+int _dr_prev(int c) {
+    if (c < 0) return -1;
+    return c % 3 == 0 ? c + 2 : c - 1;
+}
+
+int _dr_opp(*_DrTable t, int c) {
+    return c < 0 ? -1 : t.opp[c];
+}
+
+// The next corner of the same vertex, turning left or right.
+int _dr_left(*_DrTable t, int c) {
+    return _dr_next(_dr_opp(t, _dr_next(c)));
+}
+
+int _dr_right(*_DrTable t, int c) {
+    return _dr_prev(_dr_opp(t, _dr_prev(c)));
+}
+
+void _dr_join(*_DrTable t, int a, int b) {
+    t.opp[a] = b;
+    t.opp[b] = a;
+}
+
+// The state of the triangles being decoded.
+struct _DrFaces {
+    _DrTable t;
+    int most;                 // the most vertices
+    *uint8 hole;              // whether a vertex is on the border
+    // where the traversal goes on after a split: the symbols, and the side it left
+    List<int> split_from;
+    List<int> split_to;
+    List<int> split_side;
+    int kind;                 // 0 standard, 2 by valence
+    _DrBits symbols;
+    _DrAns start_faces;
+    List<_DrAns> seams;       // one for each group of attributes
+    // the symbols by the valence of the vertex they are at
+    int last;
+    int context;
+    *int valence;
+    *uint32[6] by_valence;
+    int[6] left;
+}
+
+void _dr_faces_free(*_DrFaces f) {
+    free(f.hole);
+    f.split_from.free();
+    f.split_to.free();
+    f.split_side.free();
+    f.seams.free();
+    free(f.valence);
+    for (i in 0..6) free(f.by_valence[i]);
+}
+
+const int _DR_C = 0;
+const int _DR_S = 1;
+const int _DR_L = 2;
+const int _DR_R = 3;
+const int _DR_E = 4;
+
+// The next symbol, or -1.
+int _dr_next_symbol(*_DrFaces f) {
+    if (f.kind == 0) {
+        if (_dr_bits(&f.symbols, 1) == 0) return f.symbols.bad ? -1 : _DR_C;
+        uint32 v = _dr_bits(&f.symbols, 2);
+        if (f.symbols.bad) return -1;
+        return v == 0 ? _DR_S : (v == 1 ? _DR_L : (v == 2 ? _DR_R : _DR_E));
+    }
+    f.last = _DR_E;
+    if (f.context >= 0) {
+        f.left[f.context]--;
+        if (f.left[f.context] < 0) return -1;
+        uint32 v = f.by_valence[f.context][f.left[f.context]];
+        if (v > 4) return -1;
+        f.last = (int)v;
+    }
+    return f.last;
+}
+
+// Counts the edges the last symbol gave to the vertices of corner c.
+void _dr_count_edges(*_DrFaces f, int c) {
+    if (f.kind == 0) return;
+    int at = f.t.vert[c];
+    int next = f.t.vert[_dr_next(c)];
+    int prev = f.t.vert[_dr_prev(c)];
+    if (f.last == _DR_E) f.valence[at] += 2;
+    if (f.last == _DR_R || f.last == _DR_L) f.valence[at] += 1;
+    f.valence[next] += f.last == _DR_L || f.last == _DR_E ? 2 : 1;
+    f.valence[prev] += f.last == _DR_R || f.last == _DR_E ? 2 : 1;
+    int v = f.valence[next];
+    f.context = v < 2 ? 0 : (v > 7 ? 5 : v - 2);
+}
+
+// Adds a vertex; -1 when there are more than the file says.
+int _dr_new_vertex(*_DrFaces f) {
+    if (f.t.verts >= f.most) return -1;
+    f.t.verts++;
+    return f.t.verts - 1;
+}
+
+// Rebuilds the triangles from the symbols; false on damaged data.
+bool _dr_connect(*_DrFaces f, int symbols) {
+    *_DrTable t = &f.t;
+    List<int> stack;
+    defer stack.free();
+    // the corner to go back to at each split symbol
+    *int resume = f.split_from.size > 0 ? _dr_ints(symbols, -1) : null;
+    defer free(resume);
+    if (f.split_from.size > 0 && resume == null) return false;
+    List<int> gone;
+    defer gone.free();
+    int faces = t.corners / 3;
+    int done = 0;
+    for (id in 0..symbols) {
+        if (done >= faces) return false;
+        int c = done * 3;
+        done++;
+        int s = _dr_next_symbol(f);
+        if (s < 0 || (s != _DR_E && stack.size == 0)) return false;
+        if (s == _DR_C) {
+            int a = stack.data[stack.size - 1];
+            int x = t.vert[_dr_next(a)];
+            int b = _dr_next(t.first[x]);
+            if (b < 0 || a == b || t.opp[a] >= 0 || t.opp[b] >= 0) return false;
+            int va = t.vert[_dr_prev(a)];
+            int vb = t.vert[_dr_next(b)];
+            if (x == va || x == vb) return false;
+            _dr_join(t, a, c + 1);
+            _dr_join(t, b, c + 2);
+            t.vert[c] = x;
+            t.vert[c + 1] = vb;
+            t.vert[c + 2] = va;
+            t.first[va] = c + 2;
+            f.hole[x] = 0;
+            stack.data[stack.size - 1] = c;
+        } else if (s == _DR_R || s == _DR_L) {
+            int a = stack.data[stack.size - 1];
+            if (t.opp[a] >= 0) return false;
+            int o = s == _DR_R ? c + 2 : c + 1;
+            int l = s == _DR_R ? c + 1 : c;
+            int r = s == _DR_R ? c : c + 2;
+            int v = _dr_new_vertex(f);
+            if (v < 0) return false;
+            _dr_join(t, o, a);
+            t.vert[o] = v;
+            t.first[v] = o;
+            int vr = t.vert[_dr_prev(a)];
+            t.vert[r] = vr;
+            t.first[vr] = r;
+            t.vert[l] = t.vert[_dr_next(a)];
+            stack.data[stack.size - 1] = c;
+        } else if (s == _DR_S) {
+            int b = stack.data[stack.size - 1];
+            stack.size--;
+            if (resume != null && resume[id] >= 0) stack.push(resume[id]);
+            if (stack.size == 0) return false;
+            int a = stack.data[stack.size - 1];
+            if (a == b || t.opp[a] >= 0 || t.opp[b] >= 0) return false;
+            _dr_join(t, a, c + 2);
+            _dr_join(t, b, c + 1);
+            int p = t.vert[_dr_prev(a)];
+            int vb = t.vert[_dr_prev(b)];
+            t.vert[c] = p;
+            t.vert[c + 1] = t.vert[_dr_next(a)];
+            t.vert[c + 2] = vb;
+            t.first[vb] = c + 2;
+            // the two ends meet: the second's vertex becomes the first's
+            int n = _dr_next(b);
+            int vn = t.vert[n];
+            if (f.valence != null) f.valence[p] += f.valence[vn];
+            t.first[p] = t.first[vn];
+            int start = n;
+            while (n >= 0) {
+                t.vert[n] = p;
+                n = _dr_left(t, n);
+                if (n == start) return false;
+            }
+            t.first[vn] = -1;
+            gone.push(vn);
+            stack.data[stack.size - 1] = c;
+        } else {
+            for (k in 0..3) {
+                int v = _dr_new_vertex(f);
+                if (v < 0) return false;
+                t.vert[c + k] = v;
+                t.first[v] = c + k;
+            }
+            stack.push(c);
+        }
+        int top = stack.data[stack.size - 1];
+        _dr_count_edges(f, top);
+        if (s == _DR_C || s == _DR_S) continue;
+        int from = symbols - id - 1;
+        while (f.split_from.size > 0) {
+            int e = f.split_from.size - 1;
+            if (f.split_from.data[e] > from) return false;
+            if (f.split_from.data[e] != from) break;
+            int to = symbols - f.split_to.data[e] - 1;
+            resume[to] = f.split_side.data[e] == 1 ? _dr_next(top) : _dr_prev(top);
+            f.split_from.size = e;
+        }
+    }
+    // the triangle each part began at, when it has no border there
+    while (stack.size > 0) {
+        int a = stack.data[stack.size - 1];
+        stack.size--;
+        if (!_dr_flag(&f.start_faces)) continue;
+        if (done >= faces) return false;
+        int n = t.vert[_dr_next(a)];
+        int b = _dr_next(t.first[n]);
+        if (b < 0) return false;
+        int x = t.vert[_dr_next(b)];
+        int d = _dr_next(t.first[x]);
+        if (d < 0 || a == b || a == d || b == d || t.opp[a] >= 0 || t.opp[b] >= 0 || t.opp[d] >= 0) return false;
+        int c = done * 3;
+        done++;
+        _dr_join(t, c, a);
+        _dr_join(t, c + 1, b);
+        _dr_join(t, c + 2, d);
+        t.vert[c] = x;
+        t.vert[c + 1] = t.vert[_dr_next(d)];
+        t.vert[c + 2] = n;
+        for (k in 0..3) f.hole[t.vert[c + k]] = 0;
+    }
+    if (done != faces) return false;
+    if (f.seams.size == 0) _dr_fill_gaps(f, &gone);
+    return true;
+}
+
+// Moves the last vertices to the places of those that split symbols removed.
+void _dr_fill_gaps(*_DrFaces f, List<int>* gone) {
+    *_DrTable t = &f.t;
+    for (i in 0..gone.size) {
+        int v = gone.data[i];
+        while (t.verts > 0 && t.first[t.verts - 1] < 0) t.verts--;
+        int last = t.verts - 1;
+        if (last < v) continue;
+        for (int c = t.first[last]; c >= 0; c = _dr_right(t, c)) {
+            if (t.vert[c] == v) break;
+            t.vert[c] = v;
+        }
+        t.first[v] = t.first[last];
+        t.first[last] = -1;
+        f.hole[v] = f.hole[last];
+        f.hole[last] = 0;
+        t.verts--;
+    }
+}
+
+// Reads the counts, the splits and the start of each stream; returns the number of symbols, or
+// -1. max_faces and max_bytes bound what is allocated.
+int _dr_faces_start(*_DrFaces f, *_DrBuf b, int max_faces, int64 max_bytes) {
+    f.kind = (int)_dr_u8(b);
+    uint32 verts = _dr_varint(b);
+    uint32 faces = _dr_varint(b);
+    int groups = (int)_dr_u8(b);
+    uint32 symbols = _dr_varint(b);
+    uint32 splits = _dr_varint(b);
+    b.many = !b.bad && faces > (uint32)max_faces;
+    if (b.bad || b.many || (f.kind != 0 && f.kind != 2) || verts > faces * 3) return -1;
+    if (symbols > faces || faces > symbols + symbols / 3 || splits > symbols) return -1;
+    // the corners' tables, one for each group of attributes and one of the positions
+    if (groups > 64 || (int64)faces * 48 * (groups + 1) > max_bytes) return -1;
+    f.most = (int)(verts + splits);
+    f.t.corners = (int)faces * 3;
+    f.t.opp = _dr_ints(f.t.corners, -1);
+    f.t.vert = _dr_ints(f.t.corners, -1);
+    f.t.first = _dr_ints(f.most, -1);
+    f.hole = alloc<uint8>(f.most + 1);
+    if (f.t.opp == null || f.t.vert == null || f.t.first == null || f.hole == null) return -1;
+    memset(f.hole, 1, f.most);
+    uint32 events = _dr_varint(b);
+    if (b.bad || events > faces) return -1;
+    int64 from = 0;
+    for (i in 0..(int)events) {
+        from += (int64)_dr_varint(b);
+        int64 back = (int64)_dr_varint(b);
+        if (b.bad || from >= (int64)symbols || back > from) return -1;
+        f.split_from.push((int)from);
+        f.split_to.push((int)(from - back));
+    }
+    if (events > 0) {
+        _DrBits bits = _DrBits{b.p + b.at, b.n - b.at, 0, false};
+        for (i in 0..(int)events) f.split_side.push((int)_dr_bits(&bits, 1));
+        if (bits.bad) return -1;
+        b.at += (bits.at + 7) / 8;
+    }
+    if (f.kind == 0) {
+        int64 size = _dr_size(b);
+        f.symbols = _DrBits{b.p + b.at, size, 0, false};
+        b.at += size;
+    }
+    _dr_flags_start(&f.start_faces, b);
+    for (i in 0..groups) {
+        _DrAns a;
+        _dr_flags_start(&a, b);
+        f.seams.push(a);
+    }
+    if (b.bad) return -1;
+    if (f.kind == 2) {
+        f.context = -1;
+        f.valence = _dr_ints(f.most, 0);
+        if (f.valence == null) return -1;
+        for (i in 0..6) {
+            uint32 n = _dr_varint(b);
+            if (b.bad || n > faces) return -1;
+            f.by_valence[i] = alloc<uint32>((int64)n + 1);
+            if (f.by_valence[i] == null) return -1;
+            _dr_numbers(b, n, 1, f.by_valence[i]);
+            f.left[i] = (int)n;
+        }
+    }
+    return b.bad ? -1 : (int)symbols;
+}
+
+// Reads which edges each group of attributes breaks at, and builds the group's own table:
+// tables[i] has other vertices than t where the attribute has several values at one of them.
+bool _dr_seams(*_DrFaces f, *_DrTable tables) {
+    *_DrTable t = &f.t;
+    int groups = f.seams.size;
+    for (g in 0..groups) {
+        *_DrTable s = &tables[g];
+        s.corners = t.corners;
+        s.opp = alloc<int>((int64)t.corners + 1);
+        s.vert = _dr_ints(t.corners, -1);
+        s.first = _dr_ints(t.corners, -1);
+        if (s.opp == null || s.vert == null || s.first == null) return false;
+        memcpy(s.opp, t.opp, (int64)t.corners * 4);
+    }
+    for (int c = 0; c < t.corners; c += 3) {
+        for (k in 0..3) {
+            int o = t.opp[c + k];
+            if (o < 0 || o / 3 < c / 3) continue;
+            for (g in 0..groups) {
+                if (!_dr_flag(&f.seams.data[g])) continue;
+                tables[g].opp[c + k] = -1;
+                tables[g].opp[o] = -1;
+            }
+        }
+    }
+    for (g in 0..groups) {
+        *_DrTable s = &tables[g];
+        for (v in 0..t.verts) {
+            int c = t.first[v];
+            if (c < 0) continue;
+            // the corner after a break, turning left, if there is one
+            int begin = c;
+            for (int l = _dr_left(s, c); l >= 0 && l != c; l = _dr_left(s, l)) begin = l;
+            if (_dr_left(s, begin) == c) begin = c;
+            int id = s.verts;
+            s.verts++;
+            s.vert[begin] = id;
+            s.first[id] = begin;
+            for (int r = _dr_right(t, begin); r >= 0 && r != begin; r = _dr_right(t, r)) {
+                if (s.opp[_dr_next(r)] < 0) {
+                    id = s.verts;
+                    s.verts++;
+                    s.first[id] = r;
+                }
+                s.vert[r] = id;
+            }
+        }
+    }
+    return true;
+}
+
+// Numbers the vertices of the mesh, one for each different set of attribute values, into out
+// (one a corner); returns how many, or -1.
+int _dr_points(*_DrFaces f, *_DrTable tables, *int out) {
+    *_DrTable t = &f.t;
+    int groups = f.seams.size;
+    if (groups == 0) {
+        memcpy(out, t.vert, (int64)t.corners * 4);
+        return t.verts;
+    }
+    int count = 0;
+    for (v in 0..t.verts) {
+        int c = t.first[v];
+        if (c < 0) continue;
+        int begin = c;
+        if (f.hole[v] == 0) {
+            // no border: begin where some attribute changes
+            bool found = false;
+            for (g in 0..groups) {
+                *int vert = tables[g].vert;
+                for (int r = _dr_right(t, c); r != c; r = _dr_right(t, r)) {
+                    if (r < 0) return -1;
+                    if (vert[r] == vert[c]) continue;
+                    begin = r;
+                    found = true;
+                    break;
+                }
+                if (found) break;
+            }
+        }
+        out[begin] = count;
+        count++;
+        int prev = begin;
+        for (int r = _dr_right(t, begin); r >= 0 && r != begin; r = _dr_right(t, r)) {
+            bool same = true;
+            for (g in 0..groups) {
+                if (tables[g].vert[r] != tables[g].vert[prev]) same = false;
+            }
+            if (same) {
+                out[r] = out[prev];
+            } else {
+                out[r] = count;
+                count++;
+            }
+            prev = r;
+        }
+    }
+    return count;
+}

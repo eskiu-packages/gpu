@@ -13,6 +13,7 @@ import <gpu/math>;
 import <gpu/gltf>;
 import <gpu/image>;
 import <gpu/ktx2>;
+import <gpu/draco>;
 import <gpu/obj>;
 import <gpu/vrx>;
 import <gpu/gguf>;
@@ -173,6 +174,16 @@ int main(int argc, **char argv) {
                     if (b > 0) sum += im[0] + im[b - 1];
                 }
                 k.free();
+            }
+        } else if (strcmp(kind, "drc") == 0) {
+            Result<DracoMesh, string> r = draco_decode(e, len, 100000);
+            if (r.ok) {
+                ok++;
+                DracoMesh m = r.value;
+                for (i in 0..m.face_count * 3) {
+                    if (m.indices[i] >= (uint32)m.vertex_count) abort();
+                }
+                m.free();
             }
         } else if (strcmp(kind, "gguf") == 0) {
             Result<Gguf, string> r = gguf_parse(e, ul);

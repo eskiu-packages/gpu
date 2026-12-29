@@ -1,0 +1,158 @@
+// Draco meshes: a sphere without its poles, compressed by Google's encoder without Edgebreaker
+// (level 0), with it (7) and with symbols by valence (10); alone, in a glTF and damaged.
+import <io>;
+import <fs>;
+import <mem>;
+import <math>;
+import <string>;
+import <base64>;
+import <gpu/draco>;
+import <gpu/gltf>;
+
+int fails = 0;
+
+void check(string what, bool ok) {
+    if (ok) return;
+    printf("FAIL %s\n", what);
+    fails++;
+}
+
+// Every vertex is on the sphere, with its normal and its texture coordinate.
+void on_sphere(string what, *float p, *float n, *float t, int count) {
+    float worst = 0.0;
+    for (i in 0..count) {
+        float x = p[i * 3];
+        float y = p[i * 3 + 1];
+        float z = p[i * 3 + 2];
+        double u = atan2(z, x) / 6.283185307;
+        if (u < 0.0) u += 1.0;
+        double du = fabs(u - (double)t[i * 2]);
+        if (du > 0.5) du = 1.0 - du;
+        float[4] off = {(float)fabs(x * x + y * y + z * z - 1.0), (float)du, 0.0, 0.0};
+        off[2] = (float)fabs(n[i * 3] * x + n[i * 3 + 1] * y + n[i * 3 + 2] * z - 1.0);
+        off[3] = (float)fabs(acos(y) / 3.141592654 - 0.1 - 0.8 * (double)t[i * 2 + 1]);
+        for (k in 0..4) worst = off[k] > worst ? off[k] : worst;
+    }
+    printf("%s: %d vertices, off by %.4f at most\n", what, count, (double)worst);
+    check(what, count > 0 && worst < 0.004);
+}
+
+void decode(string path) {
+    int64 n = 0;
+    *uint8 data = fs_read_all(path, &n);
+    defer free(data);
+    Result<DracoMesh, string> r = draco_decode(data, n, 320);
+    check(path, r.ok);
+    if (!r.ok) return;
+    DracoMesh m = r.value;
+    defer m.free();
+    check("320 triangles", m.face_count == 320);
+    // 16 x 11 vertices, and a column of 11 twice for the seam of the texture
+    check("187 vertices", m.vertex_count == 187);
+    check("three attributes", m.attributes.size == 3 && m.find(DRACO_COLOR) == null);
+    *DracoAttribute p = m.find(DRACO_POSITION);
+    *DracoAttribute t = m.find(DRACO_TEXCOORD);
+    *DracoAttribute q = m.find(DRACO_NORMAL);
+    on_sphere(path, (*float)p.data, (*float)q.data, (*float)t.data, m.vertex_count);
+    double area = 0.0;
+    *float v = (*float)p.data;
+    for (f in 0..m.face_count) {
+        Vec3[3] c;
+        for (k in 0..3) {
+            int64 i = (int64)m.indices[f * 3 + k] * 3;
+            c[k] = Vec3{v[i], v[i + 1], v[i + 2]};
+        }
+        Vec3 cross = (c[1] - c[0]).cross(c[2] - c[0]);
+        area += cross.length() * 0.5;
+        check("no triangle is inside out", cross.dot(c[0]) > 0.0);
+    }
+    check("the area of the sphere", fabs(area - 11.6) < 0.2);
+    check("a limit of triangles", !draco_decode(data, n, 319).ok);
+
+    // damaged: no crash, and no index out of range
+    for (cut in 0..(int)n) {
+        *uint8 part = alloc<uint8>(cut + 1);
+        memcpy(part, data, cut);
+        check("a cut file is an error", !draco_decode(part, cut, 320).ok);
+        free(part);
+    }
+    uint32 seed = 7;
+    for (i in 0..1500) {
+        seed = seed * 1664525 + 1013904223;
+        int64 at = 11 + (int64)(seed >> 8) % (n - 11);
+        uint8 was = data[at];
+        data[at] = (uint8)(seed >> 24);
+        Result<DracoMesh, string> bad = draco_decode(data, n, 320);
+        if (bad.ok) {
+            DracoMesh b = bad.value;
+            for (k in 0..b.face_count * 3) {
+                if (b.indices[k] >= (uint32)b.vertex_count) fails++;
+            }
+            b.free();
+        }
+        data[at] = was;
+    }
+}
+
+// A glTF whose only primitive is the file at path. extra goes in the primitive's accessors
+// and required before the extensions used.
+Result<Gltf, string> model(string path, string count, string type, string required) {
+    int64 n = 0;
+    *uint8 data = fs_read_all(path, &n);
+    defer free(data);
+    *char text = alloc<char>(base64_encoded_len((int)n) + 1);
+    defer free(text);
+    base64_encode(data, (int)n, text);
+    String s;
+    defer s.free();
+    s.appendf("{\"asset\":{\"version\":\"2.0\"},%s\"extensionsUsed\":[\"KHR_draco_mesh_compression\"],", required);
+    s.appendf("\"buffers\":[{\"byteLength\":%lld,\"uri\":\"data:application/octet-stream;base64,%s\"}],", n, (string)text);
+    s.appendf("\"bufferViews\":[{\"buffer\":0,\"byteLength\":%lld}],\"accessors\":[", n);
+    s.appendf("{\"componentType\":5123,\"count\":%s,\"type\":\"SCALAR\"},", count);
+    s.append("{\"componentType\":5126,\"count\":187,\"type\":\"VEC3\"},{\"componentType\":5126,\"count\":187,\"type\":\"VEC3\"},");
+    s.appendf("{%s,\"count\":187,\"type\":\"VEC2\"}],", type);
+    s.append("\"meshes\":[{\"primitives\":[");
+    for (i in 0..2) {
+        s.append(i == 0 ? "" : ",");
+        s.append("{\"indices\":0,\"attributes\":{\"POSITION\":1,\"NORMAL\":2,\"TEXCOORD_0\":3},\"extensions\":{\"KHR_draco_mesh_compression\":");
+        s.append("{\"bufferView\":0,\"attributes\":{\"POSITION\":0,\"NORMAL\":2,\"TEXCOORD_0\":1}}}}");
+    }
+    s.append("]}],\"nodes\":[{\"mesh\":0}]}");
+    return gltf_parse((*uint8)s.data, (uint64)s.len, null);
+}
+
+int main() {
+    decode("tests/data/sphere_0.drc");
+    decode("tests/data/sphere_7.drc");
+    decode("tests/data/sphere_10.drc");
+
+    string float2 = "\"componentType\":5126";
+    string need = "\"extensionsRequired\":[\"KHR_draco_mesh_compression\"],";
+    Result<Gltf, string> r = model("tests/data/sphere_10.drc", "960", float2, need);
+    if (!r.ok) printf("%s\n", r.error);
+    check("a compressed glTF loads", r.ok);
+    if (r.ok) {
+        Gltf g = r.value;
+        for (i in 0..2) {
+            *GltfPrimitive p = &g.meshes.data[0].primitives.data[i];
+            check("its triangles", p.index_count == 960 && p.vertex_count == 187);
+            on_sphere("glTF", p.positions, p.normals, p.uvs, (int)p.vertex_count);
+        }
+        g.free();
+    }
+    // the accessor's type may be another than the data's
+    r = model("tests/data/sphere_7.drc", "960", "\"componentType\":5123,\"normalized\":true", "");
+    check("texture coordinates in 16 bits", r.ok);
+    if (r.ok) {
+        Gltf g = r.value;
+        *GltfPrimitive p = &g.meshes.data[0].primitives.data[1];
+        on_sphere("glTF, 16 bits", p.positions, p.normals, p.uvs, (int)p.vertex_count);
+        g.free();
+    }
+    r = model("tests/data/sphere_7.drc", "957", float2, need);
+    check("another number of triangles is an error", !r.ok && strstr(r.error, "triangles") != null);
+    r = model("tests/data/quad.obj", "960", float2, need);
+    check("data that is not Draco is an error", !r.ok && strstr(r.error, "draco: not a Draco mesh") != null);
+    if (fails == 0) printf("draco ok\n");
+    return fails == 0 ? 0 : 1;
+}

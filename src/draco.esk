@@ -1,0 +1,97 @@
+// draco.esk: meshes compressed with Draco (bitstream 2.2, the one glTF uses).
+// It has no GPU dependency. <gpu/gltf> uses it for KHR_draco_mesh_compression, so a program
+// needs it only for a .drc file or data of its own.
+//
+//     DracoMesh m = draco_decode(data, len, 1000000)?;
+//     defer m.free();
+//     *DracoAttribute p = m.find(DRACO_POSITION);
+//
+// The file is not trusted: sizes are checked before anything is allocated for them.
+
+import <math>;
+import <mem>;
+import <list>;
+import <result>;
+import <libc>;
+
+// What an attribute holds (DracoAttribute.kind).
+const int DRACO_POSITION = 0;
+const int DRACO_NORMAL = 1;
+const int DRACO_COLOR = 2;
+const int DRACO_TEXCOORD = 3;
+const int DRACO_GENERIC = 4;
+
+// The type of an attribute's parts (DracoAttribute.type).
+const int DRACO_INT8 = 1;
+const int DRACO_UINT8 = 2;
+const int DRACO_INT16 = 3;
+const int DRACO_UINT16 = 4;
+const int DRACO_INT32 = 5;
+const int DRACO_UINT32 = 6;
+const int DRACO_FLOAT32 = 9;
+
+// One attribute: data holds comps parts of the given type for each vertex, without gaps.
+// id is the number the file knows it by.
+struct DracoAttribute {
+    int id;
+    int kind;
+    int type;
+    int comps;
+    bool normalized;
+    *uint8 data;
+}
+
+// A decoded mesh: three indices for each of face_count triangles, and the attributes of
+// vertex_count vertices. Free it with free().
+struct DracoMesh {
+    int face_count;
+    int vertex_count;
+    *uint32 indices;
+    List<DracoAttribute> attributes;
+}
+
+// Frees the mesh's arrays.
+void DracoMesh_free(DracoMesh* self) {
+    free(self.indices);
+    self.indices = null;
+    for (i in 0..self.attributes.size) free(self.attributes.data[i].data);
+    self.attributes.free();
+}
+
+// The first attribute of a kind (DRACO_POSITION and the rest), or null.
+*DracoAttribute DracoMesh_find(DracoMesh* self, int kind) {
+    for (i in 0..self.attributes.size) {
+        if (self.attributes.data[i].kind == kind) return &self.attributes.data[i];
+    }
+    return null;
+}
+
+// The bytes of a part of the given type, 0 for one that is not known.
+int draco_type_size(int type) {
+    if (type == DRACO_INT8 || type == DRACO_UINT8) return 1;
+    if (type == DRACO_INT16 || type == DRACO_UINT16) return 2;
+    if (type == DRACO_INT32 || type == DRACO_UINT32 || type == DRACO_FLOAT32) return 4;
+    return 0;
+}
+
+// The most bytes the decoding of one mesh may take.
+const int64 _DR_MAX_BYTES = 0x40000000;
+
+import "_draco/read.esk";
+import "_draco/faces.esk";
+import "_draco/order.esk";
+import "_draco/values.esk";
+import "_draco/normals.esk";
+import "_draco/mesh.esk";
+
+// Decodes a mesh of at most max_faces triangles. A file with more fails, as do point clouds,
+// data of older versions of Draco (before 1.1) and damaged data.
+Result<DracoMesh, string> draco_decode(*uint8 data, int64 len, int max_faces) {
+    DracoMesh m;
+    string err = _dr_mesh(&m, data, len, max_faces);
+    if (err != null) {
+        DracoMesh_free(&m);
+        return Err<DracoMesh, string>(err);
+    }
+    return Ok<DracoMesh, string>(m);
+}

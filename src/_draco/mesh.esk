@@ -1,0 +1,259 @@
+// _draco/mesh.esk: the header, the attributes and the finished mesh (part of draco.esk, which imports it in order after the ones before it)
+
+// Skips the metadata: names and values that do not change the mesh.
+void _dr_skip_metadata(*_DrBuf b) {
+    uint32 groups = _dr_varint(b);
+    // one for each attribute that has some, and the mesh's
+    for (uint32 g = 0; g <= groups && !b.bad; g++) {
+        if (g < groups) _dr_varint(b);
+        int64 left = 1;
+        bool named = false;
+        while (left > 0 && !b.bad) {
+            left--;
+            if (named) _dr_skip(b, (int64)_dr_u8(b));
+            named = true;
+            uint32 entries = _dr_varint(b);
+            for (uint32 i = 0; i < entries && !b.bad; i++) {
+                _dr_skip(b, (int64)_dr_u8(b));
+                _dr_skip(b, _dr_size(b));
+            }
+            left += (int64)_dr_varint(b);
+            if (left > b.n) b.bad = true;
+        }
+    }
+}
+
+void _dr_skip(*_DrBuf b, int64 n) {
+    if (n > b.n - b.at) b.bad = true;
+    else b.at += n;
+}
+
+// Reads the triangles of a mesh compressed without Edgebreaker.
+bool _dr_plain_faces(*_DrBuf b, *DracoMesh m, int max_faces) {
+    uint32 faces = _dr_varint(b);
+    uint32 points = _dr_varint(b);
+    uint32 raw = _dr_u8(b);
+    b.many = !b.bad && faces > (uint32)max_faces;
+    if (b.bad || b.many || points > (uint32)max_faces * 3) return false;
+    int n = (int)faces * 3;
+    m.face_count = (int)faces;
+    m.vertex_count = (int)points;
+    m.indices = alloc<uint32>((int64)n + 1);
+    if (m.indices == null) return false;
+    if (raw == 0) {
+        _dr_numbers(b, n, 1, m.indices);
+        int64 last = 0;
+        for (i in 0..n) {
+            uint32 v = m.indices[i];
+            last += (v & 1) != 0 ? -(int64)(v >> 1) : (int64)(v >> 1);
+            if (last < 0 || last >= (int64)points) return false;
+            m.indices[i] = (uint32)last;
+        }
+        return !b.bad;
+    }
+    for (i in 0..n) {
+        if (points < 256) m.indices[i] = _dr_u8(b);
+        else if (points < 65536) m.indices[i] = _dr_le(b, 2);
+        else if (points < 0x200000) m.indices[i] = _dr_varint(b);
+        else m.indices[i] = _dr_le(b, 4);
+        if (b.bad || m.indices[i] >= points) return false;
+    }
+    return true;
+}
+
+// What decoding a mesh keeps until it ends.
+struct _DrWork {
+    _DrFaces faces;
+    List<_DrTable> tables;
+    List<_DrOrder> orders;
+    List<_DrValues> values;
+}
+
+void _dr_work_free(*_DrWork w) {
+    _dr_faces_free(&w.faces);
+    _dr_table_free(&w.faces.t);
+    for (i in 0..w.tables.size) _dr_table_free(&w.tables.data[i]);
+    for (i in 0..w.orders.size) _dr_order_free(&w.orders.data[i]);
+    for (i in 0..w.values.size) free(w.values.data[i].v);
+    w.tables.free();
+    w.orders.free();
+    w.values.free();
+}
+
+const string _DR_DAMAGED = "draco: the data is damaged";
+const string _DR_MANY = "draco: more triangles than expected";
+
+string _dr_mesh(*DracoMesh m, *uint8 data, int64 len, int max_faces) {
+    if (len < 11 || memcmp(data, "DRACO", 5) != 0) return "draco: not a Draco mesh";
+    if (data[5] != 2 || data[6] != 2) return "draco: only version 2.2 of the format is supported";
+    if (data[7] != 1) return "draco: a point cloud, not a mesh";
+    if (data[8] > 1) return "draco: unknown compression method";
+    if (max_faces < 0 || max_faces > 0x5000000) max_faces = 0x5000000;
+    _DrBuf b = _DrBuf{data, len, 11, false, false};
+    if ((data[10] & 128) != 0) _dr_skip_metadata(&b);
+    if (b.bad) return _DR_DAMAGED;
+    _DrWork w;
+    defer _dr_work_free(&w);
+    bool plain = data[8] == 0;
+    if (plain) {
+        if (!_dr_plain_faces(&b, m, max_faces)) return b.many ? _DR_MANY : _DR_DAMAGED;
+    } else {
+        int symbols = _dr_faces_start(&w.faces, &b, max_faces, _DR_MAX_BYTES);
+        if (symbols < 0 || !_dr_connect(&w.faces, symbols)) return b.many ? _DR_MANY : _DR_DAMAGED;
+        w.tables.resize(w.faces.seams.size);
+        if (!_dr_seams(&w.faces, w.tables.data)) return _DR_DAMAGED;
+        m.face_count = w.faces.t.corners / 3;
+        m.indices = alloc<uint32>((int64)w.faces.t.corners + 1);
+        if (m.indices == null) return "draco: out of memory";
+        m.vertex_count = _dr_points(&w.faces, w.tables.data, (*int)m.indices);
+        if (m.vertex_count < 0) return _DR_DAMAGED;
+    }
+    return _dr_attributes(&b, m, &w, plain);
+}
+
+// Reads which groups of attributes there are, and the order of each.
+bool _dr_orders(*_DrBuf b, *DracoMesh m, *_DrWork w, bool plain) {
+    int n = (int)_dr_u8(b);
+    if (plain) {
+        w.orders.resize(n);
+        for (i in 0..n) w.orders.data[i].count = m.vertex_count;
+        return !b.bad;
+    }
+    if (b.bad || n > w.tables.size + 1) return false;
+    uint8[65] used;
+    for (i in 0..65) used[i] = 0;
+    for (i in 0..n) {
+        int group = (int)(int8)_dr_u8(b);
+        int per_corner = (int)_dr_u8(b);
+        int walk = (int)_dr_u8(b);
+        int slot = group < 0 ? 64 : group;
+        if (b.bad || group >= w.tables.size || slot > 64 || used[slot] != 0 || walk > 1) return false;
+        if (per_corner != 0 && (group < 0 || walk != 0)) return false;
+        used[slot] = 1;
+        _DrOrder o;
+        o.t = per_corner != 0 ? &w.tables.data[group] : &w.faces.t;
+        w.orders.push(o);
+        if (!_dr_order_walk(&w.orders.data[i], (*int)m.indices, m.vertex_count, walk == 1)) return false;
+    }
+    return true;
+}
+
+string _dr_attributes(*_DrBuf b, *DracoMesh m, *_DrWork w, bool plain) {
+    if (!_dr_orders(b, m, w, plain)) return _DR_DAMAGED;
+    int64 per_vertex = 0;
+    for (g in 0..w.orders.size) {
+        *_DrOrder o = &w.orders.data[g];
+        uint32 n = _dr_varint(b);
+        if (b.bad || n == 0 || n > 64 || w.values.size + (int)n > 64) return _DR_DAMAGED;
+        o.first = w.values.size;
+        o.attrs = (int)n;
+        for (i in 0..o.attrs) {
+            DracoAttribute a;
+            a.kind = (int)_dr_u8(b);
+            a.type = (int)_dr_u8(b);
+            a.comps = (int)_dr_u8(b);
+            a.normalized = _dr_u8(b) != 0;
+            a.id = (int)_dr_varint(b);
+            if (b.bad || a.comps < 1 || a.comps > 16) return _DR_DAMAGED;
+            if (draco_type_size(a.type) == 0) return "draco: an attribute has a type glTF does not use";
+            per_vertex += a.comps * (draco_type_size(a.type) + 4);
+            m.attributes.push(a);
+        }
+        for (i in 0..o.attrs) {
+            *DracoAttribute a = &m.attributes.data[o.first + i];
+            _DrValues v;
+            v.coder = (int)_dr_u8(b);
+            v.comps = v.coder == 3 ? 2 : a.comps;
+            if (b.bad || v.coder > 3 || (v.coder == 3 && a.comps != 3)) return _DR_DAMAGED;
+            if (v.coder >= 2 != (a.type == DRACO_FLOAT32) && v.coder != 0) return _DR_DAMAGED;
+            w.values.push(v);
+        }
+    }
+    if (per_vertex * m.vertex_count > _DR_MAX_BYTES) return "draco: the mesh is too large";
+    _DrPlaces places;
+    for (g in 0..w.orders.size) {
+        *_DrOrder o = &w.orders.data[g];
+        for (i in o.first..o.first + o.attrs) {
+            *DracoAttribute a = &m.attributes.data[i];
+            *_DrValues v = &w.values.data[i];
+            int size = draco_type_size(a.type) * a.comps;
+            a.data = alloc<uint8>((int64)m.vertex_count * size + 1);
+            if (a.data == null) return "draco: out of memory";
+            if (v.coder == 0) {
+                if (!_dr_raw(b, o, a.data, size, m.vertex_count)) return _DR_DAMAGED;
+                continue;
+            }
+            v.v = alloc<int>((int64)o.count * v.comps + 1);
+            if (v.v == null) return "draco: out of memory";
+            _dr_values_read(b, o, v, &places);
+            if (b.bad) return _DR_DAMAGED;
+            // the first positions are the ones the others are guessed from
+            if (a.kind == DRACO_POSITION && _dr_first_of(m, DRACO_POSITION) == i && a.comps == 3) {
+                places.v = v.v;
+                places.of_point = o.of_point;
+            }
+        }
+        string err = _dr_finish(b, m, w, g);
+        if (err != null) return err;
+    }
+    return null;
+}
+
+int _dr_first_of(*DracoMesh m, int kind) {
+    for (i in 0..m.attributes.size) {
+        if (m.attributes.data[i].kind == kind) return i;
+    }
+    return -1;
+}
+
+// Reads the values of an attribute kept as they are, size bytes each.
+bool _dr_raw(*_DrBuf b, *_DrOrder o, *uint8 out, int size, int verts) {
+    if ((int64)o.count * size > b.n - b.at) return false;
+    *uint8 from = b.p + b.at;
+    b.at += (int64)o.count * size;
+    for (i in 0..verts) {
+        int at = o.of_point != null ? o.of_point[i] : i;
+        if (at < 0) return false;
+        memcpy(out + (int64)i * size, from + (int64)at * size, size);
+    }
+    return true;
+}
+
+// Turns the whole numbers of a group of attributes into their values, one for each vertex.
+string _dr_finish(*_DrBuf b, *DracoMesh m, *_DrWork w, int group) {
+    *_DrOrder o = &w.orders.data[group];
+    for (i in o.first..o.first + o.attrs) {
+        *_DrValues v = &w.values.data[i];
+        if (v.coder == 2) {
+            for (k in 0..v.comps) v.low[k] = _dr_float(b);
+            v.range = _dr_float(b);
+        }
+        if (v.coder >= 2) {
+            v.bits = (int)_dr_u8(b);
+            if (b.bad || v.bits < (v.coder == 3 ? 2 : 1) || v.bits > 30) return _DR_DAMAGED;
+        }
+    }
+    for (i in o.first..o.first + o.attrs) {
+        *_DrValues v = &w.values.data[i];
+        if (v.coder == 0) continue;
+        *DracoAttribute a = &m.attributes.data[i];
+        int size = draco_type_size(a.type);
+        *float floats = (*float)a.data;
+        float step = v.coder == 2 ? v.range / (float)((1 << v.bits) - 1) : 0.0;
+        for (p in 0..m.vertex_count) {
+            int at = o.of_point != null ? o.of_point[p] : p;
+            if (at < 0) return _DR_DAMAGED;
+            *int from = v.v + (int64)at * v.comps;
+            int64 to = (int64)p * a.comps;
+            if (v.coder == 3) {
+                _dr_octa_normal(from[0], from[1], v.bits, floats + to);
+                continue;
+            }
+            for (k in 0..a.comps) {
+                if (v.coder == 2) floats[to + k] = (float)from[k] * step + v.low[k];
+                else memcpy(a.data + (to + k) * size, &from[k], size);
+            }
+        }
+    }
+    return null;
+}

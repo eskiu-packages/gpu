@@ -128,5 +128,9 @@ animation. A bone that names itself (or a cycle) as its parent is a root.
 
 Morph targets are in [morph.md](morph.md), image-based lighting in [ibl.md](ibl.md) and
 shadows in [shadows.md](shadows.md). An image that is a KTX file (a `.vrx` model's `.ktx`
-textures) goes up as it is, in its own format and levels. Not supported yet: Draco and
-meshopt compression, and glTF's `KHR_texture_basisu`.
+textures) goes up as it is, in its own format and levels. Not supported yet: meshopt
+compression, and glTF's `KHR_texture_basisu`.
+
+Primitives compressed with `KHR_draco_mesh_compression` are decoded as the file loads, each
+attribute into its accessor's type. When the file also has them uncompressed, and does not
+require the extension, those are read instead.
