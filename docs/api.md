@@ -5509,6 +5509,7 @@ struct GpuYuvDraw {
     bool upright = true;
     bool mirror;
     bool nearest;
+    float zoom = 1.0;
 }
 ```
 
@@ -5516,7 +5517,9 @@ Where and how GpuYuv_draw draws: the rectangle of the target in pixels from
 the top left (x, y, width, height; it must lie inside the target), the fit,
 whether to turn the picture by the frame's rotation (upright), to mirror it
 left to right after turning (mirror, the way a front camera's preview is
-shown), and to take the nearest texel instead of filtering (nearest).
+shown), to take the nearest texel instead of filtering (nearest), and how much to
+enlarge the picture about the rectangle's center, cropping what overflows (zoom, 1 or
+more).
 
 ### GpuYuv
 

@@ -11,6 +11,7 @@ All notable changes to this package are documented in this file. The format is b
 - `Gltf_decode_images`: a model's pictures decoded ahead, on any thread, which `Gpu_model` uses.
 - `Gpu_model_with` and `GpuModelOptions`: a model drawn with another depth format or into a multisampled target. `GpuModel.exposure` and `GpuModel.tone` (`GPU_TONE_NEUTRAL`, `GPU_TONE_ACES`) adjust the lit colors.
 - `GpuPipelineDesc.front_face`.
+- `GpuYuvDraw.zoom` enlarges a camera picture about its center.
 - `Gpu_take_error` gives the errors the GPU reports after the call that caused them, and `Gpu_lost` tells that the device is gone.
 - Point, spot and directional lights in `GpuModel.lights`, up to 8 a draw. `Gltf.lights` and `Gltf.cameras` hold those of the file (`KHR_lights_punctual`); `GpuModelOptions.file_lights` draws with them and `GpuModel_file_camera` gives a camera.
 - `Gpu_indices16` and `GpuPass_draw_indexed_range` (a range of indices and a base vertex). `GpuModel` keeps its indices in 16 bits when they fit.

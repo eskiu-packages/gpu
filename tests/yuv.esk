@@ -304,6 +304,20 @@ Result<int, string> draws(*Gpu gpu) {
         }
     }
     check("cover crops about the center", bad <= 1);
+    // Zoom 7 of 7 x 5 (not turned): the middle pixel, on every pixel of the box.
+    d = GpuYuvDraw{width: 7.0, height: 5.0, nearest: true, upright: false, zoom: 7.0};
+    drawn(gpu, &yuv, 16, 16, WGPUTextureFormat_RGBA8Unorm, &d, &px[0])?;
+    expected(GPU_YUV_BT601, true, 3, 2, &rgb[0]);
+    bad = 0;
+    for (y in 0..5) {
+        for (x in 0..7) {
+            for (c in 0..3) {
+                int dd = distance(px[(y * 16 + x) * 4 + c], rgb[c]);
+                if (dd > bad) bad = dd;
+            }
+        }
+    }
+    check("zoom enlarges about the center", bad <= 1);
     // An sRGB target stores the picture's own values.
     GpuYuv srgb = gpu.yuv(WGPUTextureFormat_RGBA8UnormSrgb)?;
     defer srgb.release();

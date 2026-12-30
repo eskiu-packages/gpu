@@ -76,7 +76,9 @@ enum GpuYuvFit { GPU_YUV_STRETCH, GPU_YUV_CONTAIN, GPU_YUV_COVER }
 // the top left (x, y, width, height; it must lie inside the target), the fit,
 // whether to turn the picture by the frame's rotation (upright), to mirror it
 // left to right after turning (mirror, the way a front camera's preview is
-// shown), and to take the nearest texel instead of filtering (nearest).
+// shown), to take the nearest texel instead of filtering (nearest), and how much to
+// enlarge the picture about the rectangle's center, cropping what overflows (zoom, 1 or
+// more).
 struct GpuYuvDraw {
     float x;
     float y;
@@ -86,6 +88,7 @@ struct GpuYuvDraw {
     bool upright = true;
     bool mirror;
     bool nearest;
+    float zoom = 1.0;
 }
 
 // The uniforms of the conversion shader (80 bytes).
@@ -472,6 +475,10 @@ void GpuYuv_draw(*GpuYuv self, *GpuPass pass, *GpuYuvDraw d) {
     } else if (d.fit == GPU_YUV_COVER) {
         if (picture > box) kx = box / picture;
         else ky = picture / box;
+    }
+    if (d.zoom > 1.0) {
+        kx = kx / d.zoom;
+        ky = ky / d.zoom;
     }
     _GpuYuvUniforms u;
     _gpu_yuv_uniforms(self, &u, rotation, d.mirror, kx, ky, d.nearest, self.target_format);
